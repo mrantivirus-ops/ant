@@ -1035,11 +1035,13 @@ static void element_loads_are_reused_until_elements_change(void) {
     BLOCK0(&graph);
     ir_node_id_t object = NODE0(&graph, load_slot(5), OPT_REPR_TAGGED), index = NODE0(&graph, constant(2), OPT_REPR_INT32);
     ir_node_id_t address = NODE(&graph, ir_op(IR_OP_CELL_ADDRESS), OPT_REPR_POINTER, object);
-    ir_node_id_t first = NODE(&graph, elements_op(IR_OP_LOAD_ELEMENT_AT, IR_ELEMENTS_HOLEY), OPT_REPR_TAGGED, address, index);
+    ir_node_id_t data = NODE(&graph, ir_op(IR_OP_LOAD_ARRAY_DATA), OPT_REPR_POINTER, address);
+    ir_node_id_t first = NODE(&graph, elements_op(IR_OP_LOAD_ELEMENT_AT, IR_ELEMENTS_HOLEY), OPT_REPR_TAGGED, data, index);
     ir_node_id_t store = NODE(&graph, elements_op(IR_OP_STORE_ELEMENT_AT, IR_ELEMENTS_PACKED), OPT_REPR_NONE, address, index, object);
-    ir_node_id_t second = NODE(&graph, elements_op(IR_OP_LOAD_ELEMENT_AT, IR_ELEMENTS_HOLEY), OPT_REPR_TAGGED, address, index);
+    ir_node_id_t second = NODE(&graph, elements_op(IR_OP_LOAD_ELEMENT_AT, IR_ELEMENTS_HOLEY), OPT_REPR_TAGGED, data, index);
     push_body(&graph, 0, object);
     push_body(&graph, 0, address);
+    push_body(&graph, 0, data);
     push_body(&graph, 0, first);
     if (stored) push_body(&graph, 0, store);
     push_body(&graph, 0, second);

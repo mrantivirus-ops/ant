@@ -450,6 +450,7 @@ static ir_locations_t pass_location_locations(pass_location_kind_t kind) {
     case PASS_LOC_ELEMENT_COUNT:
     case PASS_LOC_TYPED_ARRAY_DATA_OFFSET: return IR_LOC_ELEMENT_COUNTS;
     case PASS_LOC_ELEMENT: return IR_LOC_ELEMENTS_AND_COUNTS;
+    case PASS_LOC_ARRAY_DATA: return IR_LOC_ELEMENTS;
     case PASS_LOC_NAMED_STORAGE: return IR_LOC_SHAPES;
   }
   return IR_LOC_ALL;

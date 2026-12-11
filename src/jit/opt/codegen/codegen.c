@@ -1921,9 +1921,7 @@ static void opt_cg_load_element(opt_cg_t *cg, ir_node_id_t node) {
     opt_cg_load_typed_element(cg, node, ir_elements_element(kind));
     return;
   }
-  asm_gpr_t data = opt_cg_temp(cg, node, 0);
-  masm_load64(m, data, asm_addr(opt_cg_input(cg, node, 0), (int32_t)offsetof(ant_object_t, u.array.data)));
-  masm_load64(m, opt_cg_output(cg, node), opt_cg_element(cg, node, data));
+  masm_load64(m, opt_cg_output(cg, node), opt_cg_element(cg, node, opt_cg_input(cg, node, 0)));
 }
 
 static void opt_cg_store_element(opt_cg_t *cg, ir_node_id_t node) {
@@ -3854,6 +3852,9 @@ static bool opt_cg_element_code(opt_cg_t *cg, ir_node_id_t node_id, const ir_nod
       break;
     case IR_OP_LOAD_ELEMENTS_CAPACITY:
       masm_load32(m, opt_cg_output(cg, node_id), asm_addr(opt_cg_input(cg, node_id, 0), (int32_t)offsetof(ant_object_t, u.array.cap)));
+      break;
+    case IR_OP_LOAD_ARRAY_DATA:
+      masm_load64(m, opt_cg_output(cg, node_id), asm_addr(opt_cg_input(cg, node_id, 0), (int32_t)offsetof(ant_object_t, u.array.data)));
       break;
     case IR_OP_LOAD_TYPED_ARRAY_LENGTH: {
       asm_gpr_t out = opt_cg_output(cg, node_id), scratch = cg->pinned.scratch;

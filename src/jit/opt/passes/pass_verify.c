@@ -237,6 +237,7 @@ static uint32_t pass_expected_input_reprs(const ir_node_t *node, opt_repr_t *rep
     case IR_OP_LOAD_ARGUMENT: return pass_reprs(reprs, 1, I);
     case IR_OP_LOAD_ELEMENTS_LENGTH:
     case IR_OP_LOAD_ELEMENTS_CAPACITY:
+    case IR_OP_LOAD_ARRAY_DATA:
     case IR_OP_CAN_ADD_ELEMENT: return pass_reprs(reprs, 1, P);
     case IR_OP_LOAD_PROPERTY_ITERATOR_KEY: return pass_reprs(reprs, 2, T, I);
     case IR_OP_CREATE_ARRAY_ITERATOR: return pass_reprs(reprs, 2, T, T);

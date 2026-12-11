@@ -18,6 +18,7 @@ typedef enum : uint8_t {
   PASS_LOC_ELEMENT_COUNT,
   PASS_LOC_TYPED_ARRAY_DATA_OFFSET,
   PASS_LOC_ELEMENT,
+  PASS_LOC_ARRAY_DATA,
   PASS_LOC_NAMED_STORAGE,
 } pass_location_kind_t;
 

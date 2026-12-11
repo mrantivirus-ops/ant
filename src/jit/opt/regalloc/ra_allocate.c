@@ -184,7 +184,7 @@ static ra_constraints_t ra_constraints(const ir_node_t *node, const opt_register
     case IR_OP_LOAD_ELEMENT_AT:
     case IR_OP_STORE_ELEMENT_AT:
       inputs[1].kind = RA_INPUT_REGISTER_OR_CONSTANT;
-      constraints.temps = op->code == IR_OP_STORE_ELEMENT_AT && !ir_elements_is_typed(op->elements) ? 2 : 1;
+      constraints.temps = op->code == IR_OP_STORE_ELEMENT_AT && !ir_elements_is_typed(op->elements) ? 2 : 0;
       break;
     case IR_OP_CHECK_BOUNDS: inputs[0].kind = RA_INPUT_REGISTER_OR_CONSTANT; break;
     case IR_OP_LOAD_TYPED_ARRAY_DATA_OFFSET: constraints.temps = 1; break;

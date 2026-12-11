@@ -230,7 +230,7 @@ static bool pass_loaded_location(const pass_check_elimination_t *pass, ir_node_i
   pass_element_count_t count;
   bool is_count = pass_element_count_loaded_by(&node->op, &count);
   bool is_element = node->op.code == IR_OP_LOAD_ELEMENT_AT;
-  if (!is_count && !is_element && node->op.code != IR_OP_LOAD_TYPED_ARRAY_DATA_OFFSET) return false;
+  if (!is_count && !is_element && node->op.code != IR_OP_LOAD_TYPED_ARRAY_DATA_OFFSET && node->op.code != IR_OP_LOAD_ARRAY_DATA) return false;
   ir_node_id_t input = pass_decided_value(pass, node->inputs.items[0]);
   const ir_node_t *address = ir_node(graph, input);
   ir_node_id_t object = address->op.code == IR_OP_CELL_ADDRESS ? pass_decided_value(pass, address->inputs.items[0]) : input;
@@ -239,6 +239,7 @@ static bool pass_loaded_location(const pass_check_elimination_t *pass, ir_node_i
     while (ir_node(graph, index)->op.code == IR_OP_CHECK_INT32) index = ir_unrefined(graph, ir_node(graph, index)->inputs.items[0]);
     *location = (pass_location_t){PASS_LOC_ELEMENT, object, (uint64_t)node->op.elements << 32 | index};
   } else if (is_count) *location = (pass_location_t){PASS_LOC_ELEMENT_COUNT, count, object};
+  else if (node->op.code == IR_OP_LOAD_ARRAY_DATA) *location = (pass_location_t){PASS_LOC_ARRAY_DATA, object, 0};
   else *location = (pass_location_t){PASS_LOC_TYPED_ARRAY_DATA_OFFSET, object, 0};
   return true;
 }
@@ -337,6 +338,7 @@ static void pass_visit_node(pass_check_elimination_t *pass, ir_node_id_t node_id
     case IR_OP_LOAD_ELEMENTS_CAPACITY:
     case IR_OP_LOAD_TYPED_ARRAY_LENGTH:
     case IR_OP_LOAD_TYPED_ARRAY_DATA_OFFSET:
+    case IR_OP_LOAD_ARRAY_DATA:
     case IR_OP_LOAD_ELEMENT_AT: {
       pass_location_t location;
       [[maybe_unused]] bool loads = pass_loaded_location(pass, node_id, &location);

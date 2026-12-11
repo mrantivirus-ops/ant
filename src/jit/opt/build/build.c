@@ -2887,9 +2887,10 @@ static ir_node_id_t opt_load_element(opt_builder_t *b, ir_node_id_t address, ir_
   opt_branch_both_ways(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2, &in_bounds, &past_end);
   b->block = in_bounds;
   ir_node_id_t checked = opt_refine(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2);
+  ir_node_id_t data = opt_emit1(b, IR_OP_LOAD_ARRAY_DATA, address, OPT_REPR_POINTER);
   ir_op_t load = ir_op(IR_OP_LOAD_ELEMENT_AT);
   load.elements = IR_ELEMENTS_HOLEY;
-  ir_node_id_t value = opt_emit(b, load, (ir_node_id_t[]){address, checked}, 2, OPT_REPR_TAGGED);
+  ir_node_id_t value = opt_emit(b, load, (ir_node_id_t[]){data, checked}, 2, OPT_REPR_TAGGED);
   ir_condition_t is_hole = ir_cond(IR_COND_TAGGED_EQUALS);
   is_hole.equal = true;
   opt_branch_off(b, is_hole, (ir_node_id_t[]){value, opt_constant(b, IR_VALUE_EMPTY)}, 2, true, &hole);
@@ -2912,9 +2913,10 @@ static void opt_store_element(opt_builder_t *b, ir_node_id_t address, ir_node_id
   opt_branch_both_ways(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2, &in_bounds, &past_end);
   b->block = in_bounds;
   ir_node_id_t checked = opt_refine(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2);
+  ir_node_id_t data = opt_emit1(b, IR_OP_LOAD_ARRAY_DATA, address, OPT_REPR_POINTER);
   ir_op_t load = ir_op(IR_OP_LOAD_ELEMENT_AT);
   load.elements = IR_ELEMENTS_HOLEY;
-  ir_node_id_t old = opt_emit(b, load, (ir_node_id_t[]){address, checked}, 2, OPT_REPR_TAGGED);
+  ir_node_id_t old = opt_emit(b, load, (ir_node_id_t[]){data, checked}, 2, OPT_REPR_TAGGED);
   ir_condition_t is_hole = ir_cond(IR_COND_TAGGED_EQUALS);
   is_hole.equal = true;
   opt_branch_off(b, is_hole, (ir_node_id_t[]){old, opt_constant(b, IR_VALUE_EMPTY)}, 2, true, &hole);
@@ -2943,9 +2945,10 @@ static void opt_build_speculated_element(opt_builder_t *b, sv_op_t op, ir_node_i
   ir_node_id_t address = opt_emit1(b, IR_OP_CELL_ADDRESS, object, OPT_REPR_POINTER);
   ir_node_id_t length = opt_emit1(b, IR_OP_LOAD_ELEMENTS_LENGTH, address, OPT_REPR_INT32);
   index = opt_emit_checked(b, ir_op(IR_OP_CHECK_BOUNDS), (ir_node_id_t[]){index, length}, 2, OPT_REPR_INT32);
+  ir_node_id_t data = opt_emit1(b, IR_OP_LOAD_ARRAY_DATA, address, OPT_REPR_POINTER);
   ir_op_t load = ir_op(IR_OP_LOAD_ELEMENT_AT);
   load.elements = IR_ELEMENTS_HOLEY;
-  ir_node_id_t element = opt_emit(b, load, (ir_node_id_t[]){address, index}, 2, OPT_REPR_TAGGED);
+  ir_node_id_t element = opt_emit(b, load, (ir_node_id_t[]){data, index}, 2, OPT_REPR_TAGGED);
   element = opt_emit_checked(b, ir_op(IR_OP_CHECK_NOT_HOLE), &element, 1, OPT_REPR_TAGGED);
   opt_drop(b, op == OP_PUT_ELEM ? 3 : 2);
   if (op == OP_GET_ELEM) {
@@ -4190,9 +4193,10 @@ static opt_flow_t opt_build_push_pop(opt_builder_t *b, bool push, const ir_node_
     ir_op_t sub = ir_op(IR_OP_INT32_WRAPPING_BINARY);
     sub.binary = IR_BINARY_SUB;
     ir_node_id_t last = opt_emit(b, sub, (ir_node_id_t[]){length, opt_int32_constant(b, 1)}, 2, OPT_REPR_INT32);
+    ir_node_id_t data = opt_emit1(b, IR_OP_LOAD_ARRAY_DATA, address, OPT_REPR_POINTER);
     ir_op_t load = ir_op(IR_OP_LOAD_ELEMENT_AT);
     load.elements = IR_ELEMENTS_HOLEY;
-    ir_node_id_t value = opt_emit(b, load, (ir_node_id_t[]){address, last}, 2, OPT_REPR_TAGGED);
+    ir_node_id_t value = opt_emit(b, load, (ir_node_id_t[]){data, last}, 2, OPT_REPR_TAGGED);
     ir_condition_t is_hole = ir_cond(IR_COND_TAGGED_EQUALS);
     is_hole.equal = true;
     opt_branch_off(b, is_hole, (ir_node_id_t[]){value, opt_constant(b, IR_VALUE_EMPTY)}, 2, true, &slow[count++]);
@@ -5931,10 +5935,11 @@ static int32_t opt_spread_elements(opt_builder_t *b, ir_node_id_t iterable, ir_n
   ir_condition_t same = ir_cond(IR_COND_INT32);
   same.comparison = IR_CMP_STRICTLY_EQUALS;
   opt_exit_unless(b, same, (ir_node_id_t[]){length, opt_int32_constant(b, (int32_t)count)}, 2, OPT_EXIT_OUT_OF_BOUNDS);
+  ir_node_id_t data = opt_emit1(b, IR_OP_LOAD_ARRAY_DATA, address, OPT_REPR_POINTER);
   for (uint32_t i = 0; i < count; i++) {
     ir_op_t load = ir_op(IR_OP_LOAD_ELEMENT_AT);
     load.elements = IR_ELEMENTS_HOLEY;
-    ir_node_id_t element = opt_emit(b, load, (ir_node_id_t[]){address, opt_int32_constant(b, (int32_t)i)}, 2, OPT_REPR_TAGGED);
+    ir_node_id_t element = opt_emit(b, load, (ir_node_id_t[]){data, opt_int32_constant(b, (int32_t)i)}, 2, OPT_REPR_TAGGED);
     elements[i] = opt_emit_checked(b, ir_op(IR_OP_CHECK_NOT_HOLE), &element, 1, OPT_REPR_TAGGED);
   }
   return (int32_t)count;
@@ -6553,9 +6558,10 @@ static void opt_iteration_array(opt_builder_t *b, sv_op_t op, ir_node_id_t iter,
   ir_node_id_t address = opt_elements_of(b, iter, IR_ELEMENTS_HOLEY, &length, slow, &count);
   opt_branch_both_ways(b, ir_cond(IR_COND_INDEX_IN_BOUNDS), (ir_node_id_t[]){index, length}, 2, &in_bounds, &past_end);
   b->block = in_bounds;
+  ir_node_id_t data = opt_emit1(b, IR_OP_LOAD_ARRAY_DATA, address, OPT_REPR_POINTER);
   ir_op_t load = ir_op(IR_OP_LOAD_ELEMENT_AT);
   load.elements = IR_ELEMENTS_HOLEY;
-  ir_node_id_t value = opt_emit(b, load, (ir_node_id_t[]){address, index}, 2, OPT_REPR_TAGGED);
+  ir_node_id_t value = opt_emit(b, load, (ir_node_id_t[]){data, index}, 2, OPT_REPR_TAGGED);
   ir_condition_t is_hole = ir_cond(IR_COND_TAGGED_EQUALS);
   is_hole.equal = true;
   opt_branch_off(b, is_hole, (ir_node_id_t[]){value, opt_constant(b, IR_VALUE_EMPTY)}, 2, true, &hole);
