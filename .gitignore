@@ -26,7 +26,6 @@
 
 /packages/sandbox/out
 /packages/sandbox/.cache
-/packages/installer/dist
 
 /src/rust/target
 /javascript-zoo
@@ -59,3 +58,4 @@ node_modules
 bun.lock
 pnpm-lock.yaml
 package-lock.json
+!/src/tools/package-lock.json

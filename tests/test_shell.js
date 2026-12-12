@@ -46,6 +46,14 @@ try {
   assert.deepStrictEqual(Array.from(binaryOutput.stdout), [255, 0, 65]);
   assert.strictEqual(binaryOutput.stdout.toString('hex'), 'ff0041');
   assert.deepStrictEqual(Array.from(binaryOutput.bytes()), [255, 0, 65]);
+
+  const escapes = '\\101\\0102\\x43\\u0044\\U00000045\\?\\cFdone';
+  assert.strictEqual(await $`echo -e ${escapes}`.text(), '\\101BCD\\U00000045\\?');
+  assert.strictEqual(await $`printf %b ${escapes}`.text(), 'ABCDE?');
+  assert.strictEqual(await $`printf ${escapes}`.text(), 'A\b2CDE?\\cFdone');
+  assert.strictEqual(await $`value=${escapes}; printf %s "\${value@E}"`.text(), 'A\b2C\\u0044\\U00000045\\?\\cFdone');
+  assert.strictEqual(await $`printf %s $'\101\0102\x43\u0044\U00000045\?\cFdone'`.text(), 'A\b2CDE?\x06done');
+
   const binaryRedirectPath = path.join(tmpDir, 'binary-output.bin');
   await $`printf %b ${'\\377\\000A'} > ${binaryRedirectPath}`;
   assert.deepStrictEqual(Array.from(fs.readFileSync(binaryRedirectPath)), [255, 0, 65]);
@@ -98,6 +106,40 @@ try {
 
   assert.strictEqual(await $`false && echo bad; true && echo and; false || echo or`.text(), 'and\nor\n');
   assert.strictEqual(await $`printf abc | wc -c`.text(), '3\n');
+  assert.strictEqual(await $`ANT_PIPE_VALUE=value env | grep '^ANT_PIPE_VALUE='`.text(), 'ANT_PIPE_VALUE=value\n');
+  assert.strictEqual(await $`a=(one two [-1]=last); echo "\${a[@]}"`.text(), 'one last\n');
+
+  const readonlyMessage = 'ant:shell: x: readonly variable\n';
+  const direct = await $`readonly x=1; printf -v x %s 2`.nothrow();
+  assert.strictEqual(direct.exitCode, 1);
+  assert.strictEqual(decode(direct.stderr), readonlyMessage);
+  const redirected = await $`readonly x=1; printf -v x %s 2 2>&1`.nothrow();
+  assert.strictEqual(redirected.exitCode, 1);
+  assert.strictEqual(redirected.text(), readonlyMessage);
+  assert.strictEqual(redirected.stderr.length, 0);
+  const piped = await $`readonly x=1; printf -v x %s 2 | cat`;
+  assert.strictEqual(piped.exitCode, 0);
+  assert.strictEqual(decode(piped.stderr), readonlyMessage);
+
+  const missingScript = path.join(tmpDir, 'missing-script');
+  for (const name of ['.', 'source']) {
+    const explicit = await $`set -o posix; ${name} ${missingScript}; echo unreachable`.nothrow();
+    const inherited = await $`${name} ${missingScript}; echo unreachable`.env({ POSIXLY_CORRECT: '1' }).nothrow();
+    for (const result of [explicit, inherited]) {
+      assert.strictEqual(result.exitCode, 1);
+      assert.strictEqual(result.text(), '');
+      assert.match(decode(result.stderr), /missing-script/);
+    }
+  }
+  assert.strictEqual(await $`set -o posix; cd ${missingScript} 2>/dev/null; builtin echo continued`.text(), 'continued\n');
+
+  const isolated = new $.Shell().env({ PATH: tmpDir }).nothrow();
+  assert.strictEqual((await isolated`enable -n echo; echo disabled`).exitCode, 127);
+  assert.strictEqual((await isolated`enable -n echo; command echo disabled`).exitCode, 127);
+  assert.strictEqual((await isolated`enable -n echo; true | echo disabled`).exitCode, 127);
+  assert.strictEqual((await isolated`enable -n echo; builtin echo disabled`).exitCode, 1);
+  assert.strictEqual(await isolated`enable -n echo; enable echo; builtin echo restored`.text(), 'restored\n');
+
   assert.strictEqual(await $`: | cat`.text(), '');
   assert.strictEqual(await $`echo pipeline-builtin | cat`.text(), 'pipeline-builtin\n');
   const largePipelineBuiltin = 'x'.repeat(256 * 1024 + 17);
@@ -315,6 +357,11 @@ echo next-line`.nothrow();
   assert.strictEqual(mergedToFile.stderr.length, 0);
   assert.ok(fs.readFileSync(mergedPath, 'utf8').length > 0);
 
+  const mixed = await isolated`type echo missing-command > ${mergedPath} 2>&1; echo restored`;
+  assert.strictEqual(mixed.text(), 'restored\n');
+  assert.strictEqual(mixed.stderr.length, 0);
+  assert.strictEqual(fs.readFileSync(mergedPath, 'utf8'), 'echo is a shell builtin\nant:shell: type: missing-command: not found\n');
+
   const stdoutPath = path.join(tmpDir, 'stdout-only.txt');
   const duplicatedFirst = await $`ls ${path.join(tmpDir, 'missing-b')} 2>&1 > ${stdoutPath}`.nothrow();
   assert.ok(duplicatedFirst.stdout.length > 0);
@@ -377,6 +424,7 @@ echo next-line`.nothrow();
   assert.strictEqual(await cached('second'), 'second');
 
   await expectShellRejection(() => $`printf %s ${'argument\0suffix'}`, /NUL/, TypeError);
+  await expectShellRejection(() => $`printf %s ${'argument\0suffix'} | cat`, /NUL/, TypeError);
   await expectShellRejection(() => $`${'printf\0suffix'} ignored`, /NUL/, TypeError);
 
   let stringOverloadFailure;
