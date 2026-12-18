@@ -98,6 +98,11 @@ static bool parser_copy_header(parser_ctx_t *ctx) {
   size_t required = 0;
   ant_http_header_t *hdr = NULL;
 
+  if (ctx->header_count_limit && ++ctx->header_count > ctx->header_count_limit) {
+    ctx->header_overflow = true;
+    return false;
+  }
+
   if (name_len > SIZE_MAX - sizeof(*hdr) - 2 ||
     value_len > SIZE_MAX - sizeof(*hdr) - name_len - 2) return false;
   required = sizeof(*hdr) + name_len + value_len + 2;
@@ -206,6 +211,20 @@ static int parser_on_headers_complete(llhttp_t *parser) {
   return 0;
 }
 
+static int parser_on_chunk_header(llhttp_t *parser) {
+  parser_ctx_t *ctx = (parser_ctx_t *)parser->data;
+  ctx->chunk_extension_bytes = 0;
+  return 0;
+}
+
+static int parser_on_chunk_extension(llhttp_t *parser, const char *at, size_t length) {
+  parser_ctx_t *ctx = (parser_ctx_t *)parser->data;
+  ctx->chunk_extension_bytes += length;
+  if (ctx->chunk_extension_bytes <= ANT_HTTP1_MAX_CHUNK_EXTENSIONS_SIZE) return 0;
+  ctx->chunk_extension_overflow = true;
+  return -1;
+}
+
 static int parser_on_body(llhttp_t *parser, const char *at, size_t length) {
   parser_ctx_t *ctx = (parser_ctx_t *)parser->data;
   if (!parser_charge_body_bytes(ctx, length)) return -1;
@@ -236,12 +255,15 @@ static int parser_on_message_complete(llhttp_t *parser) {
 }
 
 static llhttp_settings_t g_request_settings = {
-  .on_url              = parser_on_url,
-  .on_header_field     = parser_on_header_field,
-  .on_header_value     = parser_on_header_value,
+  .on_url                   = parser_on_url,
+  .on_header_field          = parser_on_header_field,
+  .on_header_value          = parser_on_header_value,
   .on_header_value_complete = parser_on_header_value_complete,
-  .on_headers_complete = parser_on_headers_complete,
-  .on_body             = parser_on_body,
+  .on_headers_complete      = parser_on_headers_complete,
+  .on_body                  = parser_on_body,
+  .on_chunk_header          = parser_on_chunk_header,
+  .on_chunk_extension_name  = parser_on_chunk_extension,
+  .on_chunk_extension_value = parser_on_chunk_extension,
   .on_message_complete = parser_on_message_complete,
 };
 
@@ -302,8 +324,10 @@ ant_http1_parse_result_t ant_http1_parse_request(
   if (llhttp_get_error_pos(&parser)) out->consumed_len = (size_t)(llhttp_get_error_pos(&parser) - data);
 
   if (err != HPE_OK && err != HPE_PAUSED) {
-    if (error_reason) *error_reason = ctx.header_overflow ? "Header overflow" : llhttp_get_error_reason(&parser);
-    if (error_code) *error_code = ctx.header_overflow ? "HPE_HEADER_OVERFLOW" : llhttp_errno_name(err);
+    if (error_reason) *error_reason = ctx.header_overflow ? "Header overflow"
+      : ctx.chunk_extension_overflow ? "Chunk extensions overflow" : llhttp_get_error_reason(&parser);
+    if (error_code) *error_code = ctx.header_overflow ? "HPE_HEADER_OVERFLOW"
+      : ctx.chunk_extension_overflow ? "HPE_CHUNK_EXTENSIONS_OVERFLOW" : llhttp_errno_name(err);
     parser_ctx_free(&ctx);
     return ANT_HTTP1_PARSE_ERROR;
   }
@@ -360,10 +384,12 @@ void ant_http1_conn_parser_reset(ant_http1_conn_parser_t *cp) {
   char *header_value_data = cp->ctx.header_value.data;
   size_t header_value_cap = cp->ctx.header_value.cap;
   size_t header_limit = cp->ctx.header_limit;
+  size_t header_count_limit = cp->ctx.header_count_limit;
   size_t body_limit = cp->ctx.body_limit;
   memset(&cp->ctx, 0, sizeof(cp->ctx));
   
   cp->ctx.header_limit = header_limit;
+  cp->ctx.header_count_limit = header_count_limit;
   cp->ctx.body_limit = body_limit;
   cp->ctx.header_field.data = header_field_data;
   cp->ctx.header_field.cap = header_field_cap;

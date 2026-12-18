@@ -843,6 +843,57 @@ func TestBareIsolateWithLoader(t *testing.T) {
 	}, Bare())
 }
 
+func TestUncaughtHandler(t *testing.T) {
+	run(t, func(js *Isolate) {
+		var calls, promises int
+		var messages []string
+		js.SetUncaughtHandler(func(js *Isolate, promise, reason Value) {
+			calls++
+			if !promise.IsZero() && promise.IsPromise() {
+				promises++
+			}
+			message, err := reason.Get("message")
+			if err != nil {
+				t.Errorf("reason has no message: %v", err)
+			}
+			messages = append(messages, message.String())
+			if sum, err := js.Eval("20 + 1"); err != nil || sum.String() != "21" {
+				t.Errorf("eval inside the handler: %v, %v", sum, err)
+			}
+		})
+
+		eval(t, js, "Promise.reject(new Error('oopsie')); 0")
+		js.RunLoop()
+		if calls != 1 || promises != 1 || messages[0] != "oopsie" {
+			t.Fatalf("unhandled rejection: %d calls, %d promises, %q", calls, promises, messages)
+		}
+
+		eval(t, js, "Promise.reject(new Error('caught')).catch(() => {}); 0")
+		js.RunLoop()
+		if calls != 1 {
+			t.Fatalf("a caught rejection reached the handler: %q", messages)
+		}
+
+		eval(t, js, "setTimeout(() => { throw new Error('later') }, 0); 0")
+		js.RunLoop()
+		if calls != 2 || promises != 1 || messages[1] != "later" {
+			t.Fatalf("uncaught exception: %d calls, %d promises, %q", calls, promises, messages)
+		}
+
+		js.SetUncaughtHandler(func(*Isolate, Value, Value) { panic("handler exploded") })
+		eval(t, js, "Promise.reject(new Error('panics')); 0")
+		js.RunLoop()
+
+		js.SetUncaughtHandler(nil)
+		eval(t, js, "Promise.reject(new Error('expected on stderr')); 0")
+		js.RunLoop()
+		if calls != 2 {
+			t.Fatalf("a cleared handler was called: %q", messages)
+		}
+		wantNumber(t, eval(t, js, "4 + 4"), 8)
+	})
+}
+
 type tracked struct{ label string }
 
 func TestExternals(t *testing.T) {
@@ -1184,6 +1235,37 @@ func TestInterruptAfterClose(t *testing.T) {
 	if message := panicMessage(js.ClearInterrupt); !strings.Contains(message, "isolate is closed") {
 		t.Fatalf("ClearInterrupt after Close: %q", message)
 	}
+}
+
+func TestHeapLimit(t *testing.T) {
+	run(t, func(js *Isolate) {
+		_, err := js.Eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()")
+		failure := wantInterrupted(t, err)
+		if !failure.HeapLimitExceeded() || !errors.Is(err, ErrHeapLimitExceeded) {
+			t.Fatalf("%v must read as a heap limit stop", err)
+		}
+		wantString(t, must(failure.Value.Get("code"))(t), "ERR_HEAP_LIMIT_EXCEEDED")
+		wantNumber(t, eval(t, js, "1 + 1"), 2)
+
+		_, err = js.Eval("(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()")
+		if failure := wantInterrupted(t, err); !failure.HeapLimitExceeded() {
+			t.Fatalf("%v must read as a heap limit stop", err)
+		}
+		if got := eval(t, js, "globalThis.caught"); !got.IsUndefined() {
+			t.Fatalf("the script caught the heap limit stop: %v", got)
+		}
+		wantNumber(t, eval(t, js, "1 + 1"), 2)
+	}, HeapLimit(64<<20))
+}
+
+func TestInterruptIsNotAHeapLimitStop(t *testing.T) {
+	run(t, func(js *Isolate) {
+		js.Interrupt()
+		_, err := js.Eval("for (;;) {}")
+		if failure := wantInterrupted(t, err); failure.HeapLimitExceeded() || errors.Is(err, ErrHeapLimitExceeded) {
+			t.Fatal("a plain interrupt must not read as a heap limit stop")
+		}
+	}, Interruptible())
 }
 
 func TestEvalContext(t *testing.T) {

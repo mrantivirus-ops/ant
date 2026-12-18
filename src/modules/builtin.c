@@ -86,7 +86,7 @@ static ant_value_t js_raw_hash(ant_params_t) {
   if (nargs > 0 && vtype(args[0]) == kTypeString) bytes = (const uint8_t *)js_getstr(js, args[0], &len);
   else if (nargs < 1 || !buffer_source_get_bytes(js, args[0], &bytes, &len))
     return js_mkerr_typed(js, JS_ERR_TYPE, "Ant.raw.hash() requires a string or buffer");
-  return bigint_from_uint64(js, hash_key((const char *)bytes, len));
+  return bigint_from_uint64(js, Ant_Hash_Stable((const char *)bytes, len));
 }
 
 // Ant.raw.compileOnly(source: string, filename?: string)
@@ -243,7 +243,6 @@ static ant_value_t js_stats_fn(ant_params_t) {
   size_t extra_bytes    = 0;
   size_t promise_bytes  = 0;
   size_t proxy_bytes    = 0;
-  size_t exotic_bytes   = 0;
 
   gc_lazy_sweep_finish(js);
   
@@ -268,7 +267,6 @@ static ant_value_t js_stats_fn(ant_params_t) {
       if (ant_object_promise_state(obj)) promise_bytes += sizeof(ant_promise_state_t);
       if (ant_object_proxy_state(obj)) proxy_bytes += sizeof(ant_proxy_state_t);
       if (ant_object_has_sidecar(obj)) extra_bytes += ant_object_sidecar_size(ant_object_sidecar(obj));
-      if (ant_object_owned_exotic_ops(obj)) exotic_bytes += sizeof(ant_exotic_ops_t);
     }
   }
 
@@ -279,7 +277,6 @@ static ant_value_t js_stats_fn(ant_params_t) {
   js_set(js, alloc, "extraSlots", Ant_Value_FromNumber((double)extra_bytes));
   js_set(js, alloc, "promises", Ant_Value_FromNumber((double)promise_bytes));
   js_set(js, alloc, "proxies", Ant_Value_FromNumber((double)proxy_bytes));
-  js_set(js, alloc, "exotic", Ant_Value_FromNumber((double)exotic_bytes));
   js_set(js, alloc, "arrays", Ant_Value_FromNumber((double)js->alloc_bytes.arrays));
   
   size_t shape_bytes = ant_shape_total_bytes(js);
@@ -288,7 +285,7 @@ static ant_value_t js_stats_fn(ant_params_t) {
   js_set(js, alloc, "upvalues", Ant_Value_FromNumber((double)js->alloc_bytes.upvalues));
 
   size_t alloc_total = obj_bytes + overflow_bytes + extra_bytes
-    + promise_bytes + proxy_bytes + exotic_bytes + js->alloc_bytes.arrays
+    + promise_bytes + proxy_bytes + js->alloc_bytes.arrays
     + shape_bytes + js->alloc_bytes.closures + js->alloc_bytes.upvalues;
   
   js_set(js, alloc, "total", Ant_Value_FromNumber((double)alloc_total));

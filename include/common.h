@@ -36,7 +36,6 @@
   X(SLOT_SET)                     \
   X(SLOT_PRIMITIVE)               \
   X(SLOT_PROXY_REF)               \
-  X(SLOT_BUILTIN)                 \
   X(SLOT_BRAND)                   \
   X(SLOT_PRIVATE_ELEMENTS)        \
   X(SLOT_DATA)                    \
@@ -82,9 +81,6 @@
   X(SLOT_PIPE_ABORT_LISTENER)     \
   X(SLOT_REGEXP_FLAGS_MASK)       \
   X(SLOT_REGEXP_FLAGS_STRING)     \
-  X(SLOT_REGEXP_NAMED_GROUPS)     \
-  X(SLOT_REGEXP_RESULT_GROUPS)    \
-  X(SLOT_REGEXP_GROUPS_CACHE)     \
   X(SLOT_MATCHALL_RX)             \
   X(SLOT_MATCHALL_STR)            \
   X(SLOT_MATCHALL_STATE)          \
@@ -103,11 +99,6 @@ typedef enum {
   SLOT_MAX = 255
 } internal_slot_t;
 #undef ANT_DECLARE_INTERNAL_SLOT
-
-typedef enum {
-  BUILTIN_NONE = 0,
-  BUILTIN_OBJECT = 1
-} builtin_fn_id_t;
 
 typedef enum {
   BRAND_NONE = 0,

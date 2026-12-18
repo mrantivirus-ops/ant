@@ -7,7 +7,7 @@ static bool jit_inline_receiver_is_this(const sv_func_t *f, int off) {
   for (int o = 0; o < off;) {
     const uint8_t *ip = f->code + o;
     sv_op_t op = (sv_op_t)*ip;
-    if (sv_op_flags[op] & (SV_OPF_JIT_BRANCH32 | SV_OPF_JIT_BRANCH8)) return false;
+    if (sv_op_flags[op] & SV_OPF_JIT_BRANCH32) return false;
     int pops, pushes;
     if (!sv_op_stack_effect(f, ip, &pops, &pushes) || pops > sp ||
         sp - pops + pushes > JIT_INLINE_MAX_BYTECODE) return false;
@@ -42,9 +42,9 @@ static bool jit_inline_note_instruction(const sv_func_t *f, int off, int size, u
   const uint8_t *ip = f->code + off;
   
   uint32_t flags = sv_op_flags[*ip];
-  if (!(flags & (SV_OPF_JIT_BRANCH32 | SV_OPF_JIT_BRANCH8))) return true;
+  if (!(flags & SV_OPF_JIT_BRANCH32)) return true;
 
-  int delta = (flags & SV_OPF_JIT_BRANCH32) ? sv_get_i32(ip + 1) : sv_get_i8(ip + 1);
+  int delta = sv_get_i32(ip + 1);
   int next = off + size;
   
   if (delta < 0 || delta >= f->code_len - next) return false;
@@ -228,13 +228,10 @@ static bool jit_analyze_empty_object_reuse(sv_func_t *f) {
       case OP_JMP:
       case OP_JMP_TRUE:
       case OP_JMP_FALSE:
-      case OP_JMP_TRUE8:
-      case OP_JMP_FALSE8:
       case OP_JMP_TRUE_PEEK:
       case OP_JMP_FALSE_PEEK:
       case OP_JMP_NOT_NULLISH:
       case OP_POP:
-      case OP_NOP:
       case OP_LINE_NUM:
       case OP_COL_NUM:
       case OP_LABEL:
@@ -261,8 +258,8 @@ static bool jit_analyze_empty_object_reuse(sv_func_t *f) {
     int successors[2] = {next, -1};
     
     uint32_t flags = sv_op_flags[op];
-    if (flags & (SV_OPF_JIT_BRANCH32 | SV_OPF_JIT_BRANCH8)) {
-      int target = next + ((flags & SV_OPF_JIT_BRANCH32) ? sv_get_i32(ip + 1) : sv_get_i8(ip + 1));
+    if (flags & SV_OPF_JIT_BRANCH32) {
+      int target = next + sv_get_i32(ip + 1);
       if (target <= off || target >= f->code_len || !(boundaries[target] & 1)) return false;
       if (op == OP_JMP) successors[0] = target;
       else successors[1] = target;
@@ -435,10 +432,9 @@ static bool jit_inline_reader_leaf(sv_func_t *func) {
       case OP_SEQ: case OP_SNE:
       case OP_IS_UNDEF:
       case OP_JMP: case OP_JMP_TRUE: case OP_JMP_FALSE:
-      case OP_JMP_TRUE8: case OP_JMP_FALSE8:
       case OP_JMP_TRUE_PEEK: case OP_JMP_FALSE_PEEK: case OP_JMP_NOT_NULLISH:
       case OP_RETURN: case OP_RETURN_UNDEF:
-      case OP_NOP: case OP_LINE_NUM: case OP_COL_NUM: case OP_LABEL:
+      case OP_LINE_NUM: case OP_COL_NUM: case OP_LABEL:
         break;
       case OP_EQ: case OP_NE: {
         const uint8_t *feedback = sv_func_type_feedback(func);
@@ -466,7 +462,7 @@ void jit_emit_inline_body(
     MIR_item_t helper2_proto, MIR_item_t imp_seq,
     MIR_item_t imp_sne, MIR_item_t imp_eq, MIR_item_t imp_ne,
     MIR_item_t gf_proto, MIR_item_t imp_get_field_inline,
-    MIR_item_t special_obj_proto, MIR_item_t imp_special_obj,
+    MIR_item_t module_import_proto, MIR_item_t imp_module_import,
     const jit_inline_ext_t *ext
   ) {
   sv_code_depend(js, jit_compile_owner, callee);
@@ -1444,15 +1440,12 @@ void jit_emit_inline_body(
       case OP_JMP_TRUE_PEEK:
       case OP_JMP_FALSE_PEEK:
       case OP_JMP_TRUE:
-      case OP_JMP_FALSE:
-      case OP_JMP_TRUE8:
-      case OP_JMP_FALSE8: {
+      case OP_JMP_FALSE: {
         INL_FLUSH_ALL();
         bool is_peek = (op == OP_JMP_TRUE_PEEK || op == OP_JMP_FALSE_PEEK);
         MIR_reg_t cond = is_peek ? inl_vs[isp - 1] : inl_vs[--isp];
-        bool short_op = (op == OP_JMP_TRUE8 || op == OP_JMP_FALSE8);
-        bool is_false_branch = (op == OP_JMP_FALSE || op == OP_JMP_FALSE8 || op == OP_JMP_FALSE_PEEK);
-        int target = inl_bc_off + sz + (short_op ? (int8_t)sv_get_i8(ip + 1) : sv_get_i32(ip + 1));
+        bool is_false_branch = (op == OP_JMP_FALSE || op == OP_JMP_FALSE_PEEK);
+        int target = inl_bc_off + sz + sv_get_i32(ip + 1);
         MIR_label_t lbl = inl_label_for_offset(ctx, &inl_lm, target, isp);
         Ant_Assert(lbl != NULL, "inline label map exhausted");
 
@@ -2038,7 +2031,7 @@ void jit_emit_inline_body(
                 nc_dst, dv_generic, dv_done, r_bool, p_d_slot, reader_id, p_reg_site,
                 r_dv_cl, r_dv_this, inl_undef, r_dv_sup, r_vm, r_js, r_ic_epoch,
                 helper2_proto, imp_seq, imp_sne, imp_eq, imp_ne,
-                gf_proto, imp_get_field_inline, special_obj_proto, imp_special_obj, &reader_ext);
+                gf_proto, imp_get_field_inline, module_import_proto, imp_module_import, &reader_ext);
             MIR_append_insn(ctx, jit_func, dispatch);
           }
           MIR_append_insn(ctx, jit_func,
@@ -2168,20 +2161,18 @@ void jit_emit_inline_body(
           mir_load_imm(ctx, jit_func, dst, Ant_Value_FromNumber((double)caller_argc));
         } else if (which == SV_SPECIAL_MODULE_IMPORT) {
           MIR_append_insn(ctx, jit_func,
-                          MIR_new_call_insn(ctx, 6,
-                                            MIR_new_ref_op(ctx, special_obj_proto),
-                                            MIR_new_ref_op(ctx, imp_special_obj),
+                          MIR_new_call_insn(ctx, 5,
+                                            MIR_new_ref_op(ctx, module_import_proto),
+                                            MIR_new_ref_op(ctx, imp_module_import),
                                             MIR_new_reg_op(ctx, dst),
-                                            MIR_new_reg_op(ctx, r_vm),
                                             MIR_new_reg_op(ctx, r_js),
-                                            MIR_new_int_op(ctx, (int64_t)which)));
+                                            MIR_new_reg_op(ctx, r_inl_closure)));
         } else {
           mir_load_imm(ctx, jit_func, dst, mkval(kTypeUndefined, 0));
         }
         break;
       }
 
-      case OP_NOP:
       case OP_LINE_NUM:
       case OP_COL_NUM:
       case OP_LABEL:

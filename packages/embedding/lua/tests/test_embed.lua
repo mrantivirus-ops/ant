@@ -725,6 +725,59 @@ test("bare isolate with a module loader", function()
   sealed:close()
 end)
 
+local function check_uncaught(js, timers)
+  local calls, promise, reason = 0, nil, nil
+  raises(function() js:set_uncaught_handler({}) end, "must be a function")
+  js:set_uncaught_handler(function(rejected, value)
+    calls = calls + 1
+    promise, reason = rejected, value
+  end)
+
+  js:eval("Promise.reject(new Error('oopsie')); 0")
+  js:run_loop()
+  eq(calls, 1)
+  check(promise ~= nil and promise:is_promise(), "a rejection carries its promise")
+  check(reason:is_error())
+  eq(reason:get("message"):string(), "oopsie")
+
+  js:eval("Promise.reject(new Error('caught')).catch(() => {}); 0")
+  js:run_loop()
+  eq(calls, 1, "a handled rejection is not reported")
+
+  if timers then
+    js:eval("setTimeout(() => { throw new Error('later') }, 0); 0")
+    js:run_loop()
+    eq(calls, 2)
+    eq(promise, nil, "an exception carries no promise")
+    eq(reason:get("message"):string(), "later")
+  end
+
+  local answer
+  js:set_uncaught_handler(function()
+    answer = js:eval("6 * 7"):number()
+    error("stays in the handler")
+  end)
+  js:eval("Promise.reject(new Error('reentrant')); 0")
+  js:run_loop()
+  eq(answer, 42)
+
+  local before = calls
+  js:set_uncaught_handler(nil)
+  js:eval("Promise.reject(new Error('expected on stderr')); 0")
+  js:run_loop()
+  eq(calls, before)
+  eq(js:eval("4 + 4"):number(), 8)
+end
+
+test("uncaught errors reach the handler", function()
+  local js = ant.bare()
+  local ok, problem = xpcall(function() check_uncaught(js, false) end, debug.traceback)
+  js:close()
+  if not ok then error(problem, 0) end
+
+  with_isolate(function(full) check_uncaught(full, true) end)()
+end)
+
 test("externals", function()
   local weak = setmetatable({}, { __mode = "k" })
   local js = ant.new()
@@ -1011,6 +1064,32 @@ test("bare isolates can be interruptible", function()
     js:close()
   end
 end)
+
+local GROW = "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"
+
+test("a heap limit stops a growing script", with_isolate(function(js)
+  check(not js:is_interruptible(), "isolate is not interruptible")
+
+  local problem = raises(function() js:eval(GROW) end, "ERR_HEAP_LIMIT_EXCEEDED", "growth")
+  check(problem:is_interrupt(), "a heap limit stop is an interrupt")
+  check(problem:is_heap_limit(), "a heap limit stop is a heap limit stop")
+  eq(problem.value:get("code"):string(), "ERR_HEAP_LIMIT_EXCEEDED")
+  eq(js:eval("1 + 1"):number(), 2)
+
+  local again = raises(function() js:eval("globalThis.caught = 0; try { " .. GROW .. " } catch { caught++ }") end, nil, "caught growth")
+  check(again:is_heap_limit(), "try/catch cannot swallow a heap limit stop")
+  eq(js:eval("caught"):number(), 0)
+  eq(js:eval("1 + 1"):number(), 2)
+
+  local plain = raises(function() js:eval("throw new Error('plain')") end, "plain")
+  check(not plain:is_heap_limit(), "an ordinary error is not a heap limit stop")
+end, { heap_limit = 64 * 1024 * 1024 }))
+
+test("an interrupt is not a heap limit stop", with_isolate(function(js)
+  js:interrupt()
+  local problem = interrupted(function() js:eval(SPIN) end)
+  check(not problem:is_heap_limit(), "an interrupt is not a heap limit stop")
+end, { interruptible = true, heap_limit = 64 * 1024 * 1024 }))
 
 local passed, failed = 0, 0
 local filter = arg and arg[1]

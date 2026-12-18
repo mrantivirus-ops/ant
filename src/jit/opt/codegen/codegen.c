@@ -35,6 +35,7 @@ static constexpr uint64_t OPT_ARRAY_TAG = (NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) |
 static constexpr uint64_t OPT_FUNCTION_TAG = (NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) | (uint64_t)kTypeFunction;
 static constexpr uint64_t OPT_ERROR_TAG = (NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) | (uint64_t)kTypeError;
 static constexpr int64_t OPT_STRING_TAG_SIGNED = (int64_t)(((NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) | (uint64_t)kTypeString) | ~(UINT64_MAX >> NANBOX_TYPE_SHIFT));
+static constexpr int64_t OPT_BIGINT_TAG_SIGNED = (int64_t)(((NANBOX_PREFIX >> NANBOX_TYPE_SHIFT) | (uint64_t)kTypeBigInt) | ~(UINT64_MAX >> NANBOX_TYPE_SHIFT));
 static constexpr int64_t OPT_FUNCTION_TAG_SIGNED = (int64_t)(OPT_FUNCTION_TAG | ~(UINT64_MAX >> NANBOX_TYPE_SHIFT));
 static constexpr int64_t OPT_ERROR_TAG_SIGNED = (int64_t)(OPT_ERROR_TAG | ~(UINT64_MAX >> NANBOX_TYPE_SHIFT));
 static constexpr int64_t OPT_UNDEFINED_TAG_SIGNED = (int64_t)(OPT_UNDEFINED_TAG | ~(UINT64_MAX >> NANBOX_TYPE_SHIFT));
@@ -136,6 +137,7 @@ typedef struct {
   opt_exit_table_t *exit_table;
   const ir_frame_layout_t *layout;
   opt_code_t *code;
+  uint32_t next_slow_path;
   opt_arena_t arena;
   opt_register_set_t registers;
   opt_pinned_registers_t pinned;
@@ -1531,7 +1533,9 @@ static void opt_cg_count_slow_path(opt_cg_t *cg, sv_func_t *func, uint32_t bc_of
     {.constant = true, .bits = bc_off},
   };
   asm_label_t hot = opt_cg_out_of_line(cg, counted, (uint64_t)(uintptr_t)opt_rt_slow_paths_hot, args, 3);
-  masm_move_imm64(m, cg->pinned.scratch, (uint64_t)(uintptr_t)&cg->code->slow_path_runs);
+  Ant_Assert(cg->next_slow_path < cg->code->slow_path_count, "slow path counter overflow");
+  uint64_t *runs = &cg->code->slow_path_runs[cg->next_slow_path++];
+  masm_move_imm64(m, cg->pinned.scratch, (uint64_t)(uintptr_t)runs);
   masm_add64_to_memory_imm(m, asm_addr(cg->pinned.scratch, 0), 1);
   masm_branch64_memory_imm(m, ASM_COND_EQUAL, asm_addr(cg->pinned.scratch, 0), (int64_t)OPT_SLOW_PATH_LIMIT, hot);
   masm_bind(m, counted);
@@ -2283,6 +2287,107 @@ static bool opt_cg_concat_ascii(const opt_cg_concat_side_t *side) {
 static void opt_cg_string_pointer(opt_cg_t *cg, asm_gpr_t dst, asm_gpr_t value) {
   masm_and64_imm(&cg->masm, dst, value, NANBOX_DATA_MASK);
   opt_cg_add_cage(cg, dst, dst);
+}
+
+static constexpr int32_t OPT_FLAT_LEN = (int32_t)offsetof(ant_flat_string_t, len);
+static constexpr uint64_t OPT_STRING_WORD = sizeof(uint64_t);
+
+static void opt_cg_strict_equals_constant(
+  opt_cg_t *cg, ir_node_id_t node, asm_gpr_t value, const ant_flat_string_t *constant,
+  asm_label_t call, asm_label_t done
+) {
+  masm_t *m = &cg->masm;
+  asm_gpr_t scratch = cg->pinned.scratch, pointer = MASM_ARGUMENT_GPRS[2], output = opt_cg_output(cg, node);
+  asm_label_t unequal = masm_new_label(m);
+  uint64_t len = constant->len;
+
+  masm_sar64_imm(m, scratch, value, NANBOX_TYPE_SHIFT);
+  masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, OPT_STRING_TAG_SIGNED, unequal);
+  masm_branch_test64(m, ASM_COND_NON_ZERO, value, (int64_t)STR_HEAP_TAG_MASK, call);
+
+  opt_cg_string_pointer(cg, pointer, value);
+  masm_load64(m, scratch, asm_addr(pointer, OPT_FLAT_LEN));
+  masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, (int64_t)len, unequal);
+
+  if (len == 0) masm_move_imm32(m, output, 1);
+  else {
+    uint64_t word = 0;
+    uint8_t shift = (uint8_t)((OPT_STRING_WORD - len) * 8);
+    memcpy(&word, constant->bytes, len);
+
+    masm_load64(m, pointer, asm_addr(pointer, OPT_FLAT_BYTES));
+    if (shift) masm_shl64_imm(m, pointer, pointer, shift);
+    masm_move_imm64(m, scratch, word << shift);
+    masm_compare64_set(m, ASM_COND_EQUAL, output, pointer, scratch);
+  }
+
+  masm_jump(m, done);
+  masm_bind(m, unequal);
+  masm_move_imm32(m, output, 0);
+  masm_jump(m, done);
+}
+
+static void opt_cg_strict_equals_differing(opt_cg_t *cg, ir_node_id_t node, asm_label_t call, asm_label_t done) {
+  masm_t *m = &cg->masm;
+  const ir_node_t *data = ir_node(cg->graph, node);
+  asm_gpr_t lhs = opt_cg_input(cg, node, 0), rhs = opt_cg_input(cg, node, 1), output = opt_cg_output(cg, node);
+  asm_gpr_t scratch = cg->pinned.scratch, left = MASM_ARGUMENT_GPRS[2], right = MASM_ARGUMENT_GPRS[3];
+
+  for (uint32_t side = 0; side < 2; side++) {
+    uint64_t bits;
+    if (!ir_constant_value(cg->graph, data->inputs.items[side], &bits) || !ir_value_is_string(bits)) continue;
+    if (bits & STR_HEAP_TAG_MASK) continue;
+
+    const ant_flat_string_t *constant = ant_str_flat_ptr((ant_value_t)bits);
+    if (constant->len > OPT_STRING_WORD) continue;
+
+    opt_cg_strict_equals_constant(cg, node, side ? lhs : rhs, constant, call, done);
+    return;
+  }
+
+  asm_label_t unequal = masm_new_label(m), number = masm_new_label(m), string = masm_new_label(m);
+  asm_fpr_t lhs_number = opt_cg_lowering_fpr(0), rhs_number = opt_cg_lowering_fpr(1);
+
+  masm_move_imm64(m, scratch, NANBOX_PREFIX);
+  masm_branch64(m, ASM_COND_BELOW_OR_EQUAL, lhs, scratch, number);
+  masm_sar64_imm(m, scratch, lhs, NANBOX_TYPE_SHIFT);
+  masm_branch64_imm(m, ASM_COND_EQUAL, scratch, OPT_STRING_TAG_SIGNED, string);
+  masm_branch64_imm(m, ASM_COND_EQUAL, scratch, OPT_BIGINT_TAG_SIGNED, call);
+  masm_jump(m, unequal);
+
+  masm_bind(m, number);
+  masm_branch64(m, ASM_COND_ABOVE, rhs, scratch, unequal);
+  masm_move_gpr_to_double(m, lhs_number, lhs);
+  masm_move_gpr_to_double(m, rhs_number, rhs);
+  masm_compare_double_set(m, ASM_DCOND_EQUAL, output, lhs_number, rhs_number);
+  masm_jump(m, done);
+
+  masm_bind(m, string);
+  masm_sar64_imm(m, scratch, rhs, NANBOX_TYPE_SHIFT);
+  masm_branch64_imm(m, ASM_COND_NOT_EQUAL, scratch, OPT_STRING_TAG_SIGNED, unequal);
+  masm_branch_test64(m, ASM_COND_NON_ZERO, lhs, (int64_t)STR_HEAP_TAG_MASK, call);
+  masm_branch_test64(m, ASM_COND_NON_ZERO, rhs, (int64_t)STR_HEAP_TAG_MASK, call);
+
+  opt_cg_string_pointer(cg, left, lhs);
+  opt_cg_string_pointer(cg, right, rhs);
+  masm_load64(m, scratch, asm_addr(left, OPT_FLAT_LEN));
+  masm_branch64_memory(m, ASM_COND_NOT_EQUAL, asm_addr(right, OPT_FLAT_LEN), scratch, unequal);
+
+  masm_sub64_imm(m, scratch, scratch, 1);
+  masm_branch64_imm(m, ASM_COND_ABOVE_OR_EQUAL, scratch, (int64_t)OPT_STRING_WORD, call);
+
+  masm_load64(m, left, asm_addr(left, OPT_FLAT_BYTES));
+  masm_load64(m, right, asm_addr(right, OPT_FLAT_BYTES));
+  masm_xor64(m, left, left, right);
+  masm_xor32_imm(m, right, scratch, (int32_t)(OPT_STRING_WORD - 1));
+  masm_shl32_imm(m, right, right, 3);
+  masm_shl64(m, left, left, right);
+  masm_compare64_imm_set(m, ASM_COND_EQUAL, output, left, 0);
+  masm_jump(m, done);
+
+  masm_bind(m, unequal);
+  masm_move_imm32(m, output, 0);
+  masm_jump(m, done);
 }
 
 static void opt_cg_branch_not_ascii(opt_cg_t *cg, asm_gpr_t pointer, asm_label_t slow) {
@@ -3708,12 +3813,14 @@ static bool opt_cg_value_code(opt_cg_t *cg, ir_node_id_t node_id, const ir_node_
     }
     case IR_OP_STRICT_EQUALS: {
       asm_gpr_t lhs = opt_cg_input(cg, node_id, 0), rhs = opt_cg_input(cg, node_id, 1), output = opt_cg_output(cg, node_id);
-      asm_label_t call = masm_new_label(m), done = masm_new_label(m);
-      masm_branch64(m, ASM_COND_NOT_EQUAL, lhs, rhs, call);
+      asm_label_t call = masm_new_label(m), done = masm_new_label(m), differing = masm_new_label(m);
+      masm_branch64(m, ASM_COND_NOT_EQUAL, lhs, rhs, differing);
       masm_move_imm64(m, scratch, NANBOX_PREFIX);
       masm_branch64(m, ASM_COND_BELOW_OR_EQUAL, lhs, scratch, call);
       masm_move_imm32(m, output, 1);
       masm_jump(m, done);
+      masm_bind(m, differing);
+      opt_cg_strict_equals_differing(cg, node_id, call, done);
       masm_bind(m, call);
       masm_move64(m, MASM_ARGUMENT_GPRS[2], cg->pinned.vm);
       masm_call_absolute(m, (uint64_t)(uintptr_t)opt_rt_strict_equals);
@@ -4587,7 +4694,7 @@ static void *opt_cg_dup_array(const void *items, uint32_t len, size_t elem) {
   return copy;
 }
 
-opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_layout_t *layout, asm_code_heap_t *heap, bool verify, opt_text_t *dump, const char **failure) {
+opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_layout_t *layout, uint32_t slow_path_count, asm_code_heap_t *heap, bool verify, opt_text_t *dump, const char **failure) {
   opt_cg_t cg = {.graph = graph, .layout = layout, .js = js, .marks_wanted = dump != NULL};
   opt_arena_init(&cg.arena);
   opt_map_init(&cg.site_index, &cg.arena, 5);
@@ -4608,7 +4715,7 @@ opt_code_t *opt_cg_generate(ant_t *js, const ir_graph_t *graph, const ir_frame_l
     opt_text_free(&errors);
   }
 
-  cg.code = opt_code_new(graph->func);
+  cg.code = opt_code_new(graph->func, slow_path_count);
   cg.code->param_count = layout->number_of_arguments;
   cg.code->local_count = layout->registers_and_locals_count - layout->number_of_registers;
   cg.code->stack_count = layout->number_of_registers - 1;

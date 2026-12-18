@@ -79,7 +79,7 @@ void jit_load_externals_once(sv_jit_ctx_t *jc) {
   LOAD_EXT(jit_helper_call_call);
   LOAD_EXT(jit_helper_call_call_slot);
   LOAD_EXT(jit_helper_rest);
-  LOAD_EXT(jit_helper_special_obj);
+  LOAD_EXT(jit_helper_module_import);
   LOAD_EXT(jit_helper_strict_arguments);
   LOAD_EXT(jit_helper_for_of);
   LOAD_EXT(jit_helper_iter_next);
@@ -128,7 +128,6 @@ void jit_load_externals_once(sv_jit_ctx_t *jc) {
   LOAD_EXT(jit_helper_eq);
   LOAD_EXT(jit_helper_ne);
   LOAD_EXT(jit_helper_sne);
-  LOAD_EXT(jit_helper_put_field);
   LOAD_EXT(jit_helper_put_field_ic);
   LOAD_EXT(jit_helper_shape_transition);
   LOAD_EXT(jit_helper_protector_store);
@@ -139,14 +138,10 @@ void jit_load_externals_once(sv_jit_ctx_t *jc) {
   LOAD_EXT(jit_helper_get_elem_inline);
   LOAD_EXT(jit_helper_put_elem);
   LOAD_EXT(jit_helper_put_elem_strict);
-  LOAD_EXT(jit_helper_get_private);
-  LOAD_EXT(jit_helper_get_private_opt);
-  LOAD_EXT(jit_helper_has_private);
-  LOAD_EXT(jit_helper_put_private);
-  LOAD_EXT(jit_helper_def_private);
+#define JIT_FORWARD(name, params, expr) LOAD_EXT(jit_helper_##name);
+#include "silver/glue_forwards.h"
   LOAD_EXT(jit_helper_spread);
   LOAD_EXT(js_arr_push);
-  LOAD_EXT(jit_helper_put_global);
   LOAD_EXT(jit_helper_object);
   LOAD_EXT(jit_helper_object_template);
   LOAD_EXT(jit_helper_literal);
@@ -174,7 +169,6 @@ void jit_load_externals_once(sv_jit_ctx_t *jc) {
   LOAD_EXT(jit_helper_shl);
   LOAD_EXT(jit_helper_shr);
   LOAD_EXT(jit_helper_ushr);
-  LOAD_EXT(jit_helper_not);
   LOAD_EXT(jit_helper_is_truthy);
   LOAD_EXT(jit_helper_typeof);
   LOAD_EXT(jit_helper_new);
@@ -182,10 +176,9 @@ void jit_load_externals_once(sv_jit_ctx_t *jc) {
   LOAD_EXT(jit_helper_delete);
   LOAD_EXT(jit_helper_delete_strict);
   LOAD_EXT(jit_helper_set_name);
-  LOAD_EXT(jit_helper_stack_overflow);
   LOAD_EXT(jit_helper_stack_overflow_error);
   LOAD_EXT(jit_helper_tier_up);
-  LOAD_EXT(jit_helper_normalize_sloppy_this);
+  LOAD_EXT(js_normalize_sloppy_this);
 #undef LOAD_EXT
   jc->externals_loaded = true;
 }
@@ -277,7 +270,7 @@ static void sv_jit_compile_callees(ant_t *js, sv_func_t *func) {
     if (callee->call_count < SV_JIT_WARM_CALLS) continue;
     if (!jit_is_eligible(callee)) continue;
     
-    sv_jit_func_t cjit = sv_jit_compile(js, callee, NULL);
+    sv_jit_func_t cjit = sv_jit_compile_tier(js, callee, NULL, SV_JIT_TIER_CALLEE);
     if (cjit) callee->jit_code = cjit;
   }
 }
@@ -421,7 +414,7 @@ __attribute__((noinline)) ant_value_t sv_jit_try_osr(
     
     if (sv_debug_unlikely(SV_DEBUG_JIT_WARN)) fprintf(
       stderr, "jit: osr %s func=%s code_len=%d threshold=%u tier=%s\n",
-      jit ? "compiled" : "compile-failed",
+      jit ? "compiled" : func->jit_compile_failed ? "compile-failed" : "deferred",
       func->name ? func->name : "<anonymous>",
       func->code_len, func->jit_osr_threshold,
       tier == SV_JIT_TIER_HOT ? "hot" : tier == SV_JIT_TIER_COLD ? "cold" : "auto"

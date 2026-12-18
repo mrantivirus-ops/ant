@@ -47,10 +47,10 @@ activations; abrupt completion discards the handlers it exits.
 
 Queued await resumes must match the coroutine's current `await_resume_job`,
 as well as `await_registered`. Clearing an await on settlement, cancellation,
-or failed activation capture clears that non-owning job pointer. An older job
-must not settle or detach a replacement await. Queued jobs retain the coroutine
-and remain allocated until dispatch, so their addresses provide distinct
-registration identities without a wrapping counter. See the cancellation and
+or failed activation capture clears that job id. An older job
+must not settle or detach a replacement await. Queued jobs retain the coroutine,
+and each carries a nonzero 64-bit id, never reused, that `await_resume_job`
+records. See the cancellation and
 replacement cases in [test_error_handoffs.c](../../tests/test_error_handoffs.c).
 
 Each await registration has one reference owner: the queued direct job or the
@@ -60,10 +60,27 @@ It validates the job identity before directly clearing the registration.
 Generic settlement transfers the detached await hold into a local reference,
 or acquires one when no hold exists. Cancellation releases the detached hold
 immediately. Inner resume helpers borrow the caller's reference; legacy native
-wrappers acquire their own. A queued job pointer alone is not sufficient for
+wrappers acquire their own. A queued job id alone is not sufficient for
 generic settlement to borrow a reference: nested draining can dispatch that job.
 Direct jobs never install a promise reaction, so clearing their registration
 does not scan promise handlers.
+
+A promise stores reactions only while it is pending. Settlement queues one
+trigger job that runs the stored list in registration order, and nothing appends
+to that list afterwards. A registration on an already-settled promise queues its
+own job at once: `.then()` and Promise adoption use a reaction job, `await` uses
+the direct coroutine jobs for both fulfilment and rejection, and the
+`Promise.all` fast path uses an element job. Each therefore keeps its position
+relative to every other microtask. Do not append to a settled promise's handler
+list or queue a trigger for it; later registrations would run with the earlier
+batch and overtake jobs queued in between.
+
+Each microtask queue is a ring buffer of fixed-size job records stored inline;
+queuing a job allocates nothing unless the buffer has to double. A job's slot may
+be overwritten or moved as soon as the job starts, so `process_job` copies every
+field it needs before it calls out, and nothing may hold a pointer to a queued
+job. The buffer is released after a drain that left it larger than its retained
+capacity. Only callbacks with more than one argument own a separate allocation.
 
 Resume values and their error flags are arguments to the synchronous coroutine
 resume helpers. The caller keeps the value rooted until resume returns: direct
@@ -264,6 +281,47 @@ skips the per-access flags load. The shape also holds the object's exotic ops
 `js_obj_mark_exotic`, and copy the bit and ops in any new shape-copy path. The
 [exotic shapes](../../tests/test_opt_exotic_shapes.cjs) regression covers the
 common cases but cannot catch a missed site, so review new ones.
+
+## Heap Limit
+
+`gc_set_heap_limit` caps the bytes an isolate may keep live: object cells,
+array storage, the string, rope, symbol and bigint pools, and array buffer
+contents. Code, closures, shapes and host allocations are not counted. The
+limit is checked in `gc_decide` and on pool allocation from an estimate; when
+the estimate reaches the limit a full major collection runs and the exact
+figure decides. `GC_HEAP_LIMIT_STRIKES` such collections in a row that each
+leave less than `1 / GC_HEAP_LIMIT_SLACK_DIVISOR` of the limit free also count
+as exceeding it. `gc_refresh_alloc_limit` clamps the allocation triggers so the
+check runs before the remaining room is used up.
+
+An isolate over its limit stops in one of two ways. With interrupts armed
+(embed isolates created with `heap_limit`) it raises a termination error with
+code `ERR_HEAP_LIMIT_EXCEEDED` that script cannot catch, and stays usable once
+the stack has unwound. Otherwise (`--max-old-space-size <MiB>` on the CLI) the
+process prints a fatal error and exits with status 134, because compiled code
+without interrupt checks cannot be unwound.
+
+## Hash Seeding
+
+`include/hash.h` has one hash core (a port of V8's rapidhash variant) and two
+keys. `hash_key` and `hash_value` use the process key: a seed and three secrets
+drawn from the OS random source once, in `Ant_Hash_Initialize` (`src/hash.c`),
+before the first isolate exists. `Ant_Hash_Stable` uses fixed public constants
+and returns the same value in every process.
+
+Every table that can hold attacker-chosen keys must hash with the process key:
+the string intern table, `Map`/`Set`, descriptor and JSON layout caches. With a
+public key an attacker can precompute keys that fall into one probe run and
+turn inserts quadratic. Seed and secrets must both be secret; a random seed
+with public secrets still has inputs that collide for every seed.
+
+Use `Ant_Hash_Stable` only where the value leaves the process: on-disk cache
+paths (`src/esm/remote.c`, `src/esm/registry.c`), `v8.cachedDataVersionTag()`
+and `Ant.raw.hash()`. Never expose a process-keyed hash to script or write it
+to disk, and never let iteration order depend on one.
+
+`ANT_DEBUG=hash-seed:<n>` fixes the seed for reproducible runs (instruction
+counts, probe-order bugs). It is a debugging knob, not a deployment setting.
 
 ## Parallel Marking
 

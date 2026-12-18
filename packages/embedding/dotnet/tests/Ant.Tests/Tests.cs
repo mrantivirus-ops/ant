@@ -641,6 +641,40 @@ internal static class Tests
         Check.Throws<JsException>(() => js.EvalModule("sandbox/missing.mjs", "import 'node:fs';"));
     }
 
+    public static void UncaughtHandler()
+    {
+        using Isolate js = new();
+        List<Value?> promises = [];
+        List<string?> messages = [];
+
+        js.SetUncaughtHandler((promise, reason) =>
+        {
+            promises.Add(promise);
+            messages.Add(reason["message"].AsString());
+            Check.Equal(21.0, reason.Isolate.Eval("20 + 1").AsNumber());
+        });
+
+        js.Eval("Promise.reject(new Error('oopsie')); 0");
+        js.RunLoop();
+        Check.Sequence(["oopsie"], messages);
+        Check.True(promises[0] is { IsPromise: true });
+
+        js.Eval("Promise.reject(new Error('caught')).catch(() => {}); 0");
+        js.RunLoop();
+        Check.Equal(1, messages.Count);
+
+        js.Eval("setTimeout(() => { throw new Error('later') }, 0); 0");
+        js.RunLoop();
+        Check.Sequence(["oopsie", "later"], messages);
+        Check.True(promises[1] is null);
+
+        js.SetUncaughtHandler(null);
+        js.Eval("Promise.reject(new Error('expected on stderr')); 0");
+        js.RunLoop();
+        Check.Equal(2, messages.Count);
+        Check.Equal(8.0, js.Eval("4 + 4").AsNumber());
+    }
+
     private sealed class Tracked(string label)
     {
         public string Label { get; } = label;
@@ -1049,6 +1083,36 @@ internal static class Tests
             hammer.Join();
             Check.True(failure is null, $"interrupt racing dispose: {failure}");
         }
+    }
+
+    public static void HeapLimit()
+    {
+        using (Isolate js = new(new IsolateOptions { HeapLimit = 64L << 20 }))
+        {
+            JsException error = Check.Throws<JsException>(
+                () => js.Eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"));
+            Check.True(error.IsInterrupt);
+            Check.True(error.IsHeapLimitExceeded);
+            Check.Equal("ERR_HEAP_LIMIT_EXCEEDED", error.Value!.Get("code").AsString());
+            Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+
+            JsException caught = Check.Throws<JsException>(() => js.Eval(
+                "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()"));
+            Check.True(caught.IsHeapLimitExceeded);
+            Check.True(js.Eval("globalThis.caught").IsUndefined);
+            Check.Equal(2.0, js.Eval("1 + 1").AsNumber());
+        }
+
+        using (Isolate js = Interruptible())
+        {
+            js.Interrupt();
+            JsException error = Check.Throws<JsException>(() => js.Eval("for (;;) {}"));
+            Check.True(error.IsInterrupt);
+            Check.False(error.IsHeapLimitExceeded);
+            Check.False(JsException.TypeError("host").IsHeapLimitExceeded);
+        }
+
+        Check.Throws<ArgumentException>(() => new Isolate(new IsolateOptions { HeapLimit = -1 }));
     }
 
     public static void EvalWithATimeout()

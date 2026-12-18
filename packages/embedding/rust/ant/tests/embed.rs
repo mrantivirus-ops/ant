@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
-use ant::{Error, ErrorKind, InterruptHandle, Isolate, ModuleLoader, Options, Persistent, PromiseState, Result, Type, Value};
+use rusty_ant::{Error, ErrorKind, InterruptHandle, Isolate, ModuleLoader, Options, Persistent, PromiseState, Result, Type, Value};
 
 fn interrupt_later(handle: InterruptHandle) -> thread::JoinHandle<bool> {
     thread::spawn(move || {
@@ -459,6 +459,49 @@ fn bare_isolate_with_loader() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn uncaught_handler() -> Result<()> {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+
+    {
+        let js = Isolate::new()?;
+        let log = seen.clone();
+        js.set_uncaught_handler(move |js, promise, reason| {
+            let message = reason.get("message").ok().and_then(|message| message.as_string());
+            assert_eq!(js.eval("20 + 1").unwrap().as_number(), Some(21.0));
+            log.borrow_mut().push((promise.is_some_and(|promise| promise.is_promise()), message));
+        });
+
+        js.eval("Promise.reject(new Error('oopsie')); 0")?;
+        js.run_loop();
+        assert_eq!(*seen.borrow(), [(true, Some(String::from("oopsie")))]);
+
+        js.eval("Promise.reject(new Error('caught')).catch(() => {}); 0")?;
+        js.run_loop();
+        assert_eq!(seen.borrow().len(), 1);
+
+        js.eval("setTimeout(() => { throw new Error('later') }, 0); 0")?;
+        js.run_loop();
+        assert_eq!(seen.borrow().len(), 2);
+        assert_eq!(seen.borrow()[1], (false, Some(String::from("later"))));
+
+        js.clear_uncaught_handler();
+        assert_eq!(Rc::strong_count(&seen), 1);
+
+        js.eval("Promise.reject(new Error('expected on stderr')); 0")?;
+        js.run_loop();
+        assert_eq!(seen.borrow().len(), 2);
+        assert_eq!(js.eval("4 + 4")?.as_number(), Some(8.0));
+
+        js.set_uncaught_handler(|_, _, _| panic!("handler panicked"));
+        js.eval("Promise.reject(new Error('panics')); 0")?;
+        js.run_loop();
+        assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+    }
+
+    Ok(())
+}
+
 struct Tracked {
     label: &'static str,
     dropped: Rc<Cell<u32>>,
@@ -535,6 +578,7 @@ fn interrupt_stops_a_running_script() -> Result<()> {
 
     let error = interrupted(&js, "while (true) {}");
     assert!(error.is_interrupt());
+    assert!(!error.is_heap_limit());
     assert!(error.is_thrown());
     assert!(error.message().contains("Script execution interrupted"), "{error}");
     assert!(error.value(&js).unwrap().is_interrupt());
@@ -617,6 +661,29 @@ fn bare_isolates_can_be_interruptible() -> Result<()> {
     assert_eq!(js.eval("typeof process")?.as_string().as_deref(), Some("undefined"));
     assert!(interrupted(&js, "for (;;) {}").is_interrupt());
     assert_eq!(js.eval("6 * 7")?.as_number(), Some(42.0));
+    Ok(())
+}
+
+#[test]
+fn heap_limit_stops_a_script_that_outgrows_it() -> Result<()> {
+    let js = Isolate::with_options(Options { heap_limit: 64 << 20, ..Options::default() })?;
+
+    let error = js.eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()").unwrap_err();
+    assert!(error.is_interrupt());
+    assert!(error.is_heap_limit());
+    let thrown = error.value(&js).unwrap();
+    assert!(thrown.is_heap_limit());
+    assert_eq!(thrown.get("code")?.as_string().as_deref(), Some("ERR_HEAP_LIMIT_EXCEEDED"));
+    assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+
+    let caught =
+        "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()";
+    assert!(js.eval(caught).unwrap_err().is_heap_limit());
+    assert!(js.eval("globalThis.caught")?.is_undefined());
+    assert_eq!(js.eval("1 + 1")?.as_number(), Some(2.0));
+
+    assert!(!js.eval("throw new Error('plain')").unwrap_err().is_heap_limit());
+    assert!(!Error::new("host").is_heap_limit());
     Ok(())
 }
 

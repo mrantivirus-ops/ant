@@ -608,6 +608,56 @@ class TestEmbed < Minitest::Test
     end
   end
 
+  def check_uncaught(js, timers)
+    seen = []
+    handler = ->(promise, reason) { seen << [promise, reason] }
+    js.uncaught_handler = handler
+    assert_same handler, js.uncaught_handler
+    assert_raises(ArgumentError) { js.uncaught_handler = Object.new }
+
+    js.eval("Promise.reject(new Error('oopsie')); 0")
+    js.run_loop
+    assert_equal 1, seen.length
+    promise, reason = seen.first
+    assert_predicate promise, :promise?
+    assert_predicate reason, :error?
+    assert_equal "oopsie", reason["message"].to_ruby
+
+    js.eval("Promise.reject(new Error('caught')).catch(() => {}); 0")
+    js.run_loop
+    assert_equal 1, seen.length
+
+    if timers
+      js.eval("setTimeout(() => { throw new Error('later') }, 0); 0")
+      js.run_loop
+      assert_equal 2, seen.length
+      assert_nil seen.last.first
+      assert_equal "later", seen.last.last["message"].to_ruby
+    end
+
+    js.uncaught_handler = ->(_promise, _reason) { seen << js.eval("6 * 7").to_ruby }
+    js.eval("Promise.reject(new Error('reentrant')); 0")
+    js.run_loop
+    assert_equal 42, seen.pop
+
+    js.uncaught_handler = ->(_promise, failure) { raise IndexError, failure["message"].to_ruby }
+    js.eval("Promise.reject(new Error('raised')); 0")
+    assert_equal "raised", assert_raises(IndexError) { js.run_loop }.message
+
+    count = seen.length
+    js.uncaught_handler = nil
+    assert_nil js.uncaught_handler
+    js.eval("Promise.reject(new Error('expected on stderr')); 0")
+    js.run_loop
+    assert_equal count, seen.length
+    assert_equal 8, js.eval("4 + 4").to_ruby
+  end
+
+  def test_uncaught_errors_reach_the_handler
+    isolate(bare: true) { |js| check_uncaught(js, false) }
+    isolate { |js| check_uncaught(js, true) }
+  end
+
   Tracked = Struct.new(:label)
 
   def test_externals
@@ -838,6 +888,28 @@ class TestEmbed < Minitest::Test
       assert_equal "undefined", js.eval("typeof process").to_ruby
       assert_raises(Ant::Interrupted) { js.eval(SPIN, timeout: 0.03) }
       assert_equal 2, js.eval("1 + 1").to_ruby
+    end
+  end
+
+  GROW = "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"
+
+  def test_a_heap_limit_stops_a_growing_script
+    isolate(heap_limit: 64 << 20) do |js|
+      refute_predicate js, :interruptible?
+      error = assert_raises(Ant::HeapLimitExceeded) { js.eval(GROW) }
+      assert_kind_of Ant::Interrupted, error
+      assert_equal "ERR_HEAP_LIMIT_EXCEEDED", error.value["code"].to_ruby
+      assert_equal 2, js.eval("1 + 1").to_ruby
+
+      assert_raises(Ant::HeapLimitExceeded) { js.eval("globalThis.caught = 0; try { #{GROW} } catch { caught++ }") }
+      assert_equal 0, js.eval("caught").to_ruby
+      assert_equal 2, js.eval("1 + 1").to_ruby
+    end
+  end
+
+  def test_an_interrupt_is_not_a_heap_limit_stop
+    isolate(interruptible: true, heap_limit: 64 << 20) do |js|
+      refute_kind_of Ant::HeapLimitExceeded, assert_raises(Ant::Interrupted) { js.eval(SPIN, timeout: 0.03) }
     end
   end
 

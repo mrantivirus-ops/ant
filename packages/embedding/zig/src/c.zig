@@ -11,6 +11,7 @@ pub const Options = extern struct {
     argv: ?[*]?[*:0]u8 = null,
     stack_base: ?*anyopaque = null,
     stack_limit: usize = 0,
+    heap_limit: usize = 0,
 };
 
 pub const Type = enum(c_uint) {
@@ -52,6 +53,7 @@ pub const FunctionFn = *const fn (js: *Isolate, call: *const Call, result: *Valu
 pub const ResolveFn = *const fn (js: *Isolate, specifier: [*:0]const u8, referrer: ?[*:0]const u8, data: ?*anyopaque, result: *Value) callconv(.c) bool;
 pub const LoadFn = *const fn (js: *Isolate, key: [*:0]const u8, data: ?*anyopaque, result: *Value) callconv(.c) bool;
 pub const FinalizeFn = *const fn (data: ?*anyopaque) callconv(.c) void;
+pub const UncaughtFn = *const fn (js: *Isolate, promise: Value, reason: Value, data: ?*anyopaque) callconv(.c) void;
 
 pub extern fn Ant_Embed_Version() [*:0]const u8;
 
@@ -65,6 +67,7 @@ pub extern fn Ant_Embed_CollectGarbage(js: *Isolate) void;
 pub extern fn Ant_Embed_Interrupt(js: *Isolate) void;
 pub extern fn Ant_Embed_ClearInterrupt(js: *Isolate) void;
 pub extern fn Ant_Embed_IsInterrupt(value: Value) bool;
+pub extern fn Ant_Embed_SetUncaughtHandler(js: *Isolate, handler: ?UncaughtFn, data: ?*anyopaque) void;
 
 pub extern fn Ant_Embed_Undefined() Value;
 pub extern fn Ant_Embed_Null() Value;

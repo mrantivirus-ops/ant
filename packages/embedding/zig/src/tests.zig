@@ -588,6 +588,55 @@ test "a bare isolate only sees modules served by the host loader" {
     try expect(js.exception().?.isError());
 }
 
+const Uncaught = struct {
+    calls: usize = 0,
+    promise: bool = false,
+    message: [32]u8 = undefined,
+    message_len: usize = 0,
+
+    pub fn uncaught(self: *Uncaught, js: *ant.Isolate, promise: ?ant.Value, reason: ant.Value) void {
+        const message = reason.get("message") catch return;
+        const text = message.slice() orelse return;
+        const answer = js.eval("20 + 1") catch return;
+        if (answer.asNumber() != 21) return;
+
+        self.calls += 1;
+        self.promise = if (promise) |value| value.isPromise() else false;
+        self.message_len = @min(text.len, self.message.len);
+        @memcpy(self.message[0..self.message_len], text[0..self.message_len]);
+    }
+};
+
+test "uncaught errors reach the host handler" {
+    const js = try create();
+    defer js.deinit();
+
+    var seen = Uncaught{};
+    js.setUncaughtHandler(Uncaught, &seen);
+
+    _ = try js.eval("Promise.reject(new Error('oopsie')); 0");
+    js.runLoop();
+    try expectEqual(@as(usize, 1), seen.calls);
+    try expect(seen.promise);
+    try expectEqualStrings("oopsie", seen.message[0..seen.message_len]);
+
+    _ = try js.eval("Promise.reject(new Error('caught')).catch(() => {}); 0");
+    js.runLoop();
+    try expectEqual(@as(usize, 1), seen.calls);
+
+    _ = try js.eval("setTimeout(() => { throw new Error('later') }, 0); 0");
+    js.runLoop();
+    try expectEqual(@as(usize, 2), seen.calls);
+    try expect(!seen.promise);
+    try expectEqualStrings("later", seen.message[0..seen.message_len]);
+
+    js.clearUncaughtHandler();
+    _ = try js.eval("Promise.reject(new Error('expected on stderr')); 0");
+    js.runLoop();
+    try expectEqual(@as(usize, 2), seen.calls);
+    try expectNumber(8, try js.eval("4 + 4"));
+}
+
 test "process arguments given at creation reach the script" {
     const js = try ant.Isolate.init(.{ .allocator = testing.allocator, .args = &.{ "host-app", "--mode", "embedded" } });
     defer js.deinit();
@@ -601,6 +650,7 @@ test "an interrupt from another thread stops a running script" {
 
     try expectInterrupted(js, "while (true) {}");
     try expectString("Script execution interrupted", try js.exception().?.get("message"));
+    try expect(!js.exception().?.isHeapLimit());
     try expectNumber(2, try js.eval("1 + 1"));
 
     try expectInterrupted(js, "for (;;) { try { for (;;) {} } catch {} finally { globalThis.ranFinally = true } }");
@@ -671,6 +721,28 @@ test "a bare isolate can be interruptible" {
     try expectString("undefined", try js.eval("typeof process"));
     try expectInterrupted(js, "for (;;) {}");
     try expectNumber(42, try js.eval("6 * 7"));
+}
+
+test "a heap limit stops a script that outgrows it" {
+    const js = try ant.Isolate.init(.{ .heap_limit = 64 << 20, .allocator = testing.allocator });
+    defer js.deinit();
+
+    try expectError(error.JsException, js.eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"));
+    try expect(js.exception().?.isInterrupt());
+    try expect(js.exception().?.isHeapLimit());
+    try expectString("ERR_HEAP_LIMIT_EXCEEDED", try js.exception().?.get("code"));
+    try expectNumber(2, try js.eval("1 + 1"));
+
+    try expectError(
+        error.JsException,
+        js.eval("(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()"),
+    );
+    try expect(js.exception().?.isHeapLimit());
+    try expect((try js.eval("globalThis.caught")).isUndefined());
+    try expectNumber(2, try js.eval("1 + 1"));
+
+    try expectError(error.JsException, js.eval("throw new Error('plain')"));
+    try expect(!js.exception().?.isHeapLimit());
 }
 
 test "an interrupt handle is inert after its isolate is destroyed" {

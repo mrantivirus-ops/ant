@@ -567,6 +567,48 @@ final class AntTests: XCTestCase {
     XCTAssertNil(released, "the loader is released with its isolate")
   }
 
+  func testUncaughtHandler() throws {
+    let dropped = Counter()
+
+    do {
+      let js = try Isolate()
+      let tracker = Tracker(dropped)
+      var promises: [Value?] = []
+      var messages: [String?] = []
+
+      js.setUncaughtHandler { promise, reason in
+        _ = tracker
+        promises.append(promise)
+        messages.append(try? reason["message"].asString)
+        XCTAssertEqual(try? reason.isolate.eval("20 + 1").asNumber, 21)
+      }
+
+      try js.eval("Promise.reject(new Error('oopsie')); 0")
+      js.runLoop()
+      XCTAssertEqual(messages, ["oopsie"])
+      XCTAssertEqual(promises.first??.isPromise, true)
+
+      try js.eval("Promise.reject(new Error('caught')).catch(() => {}); 0")
+      js.runLoop()
+      XCTAssertEqual(messages, ["oopsie"])
+
+      try js.eval("setTimeout(() => { throw new Error('later') }, 0); 0")
+      js.runLoop()
+      XCTAssertEqual(messages, ["oopsie", "later"])
+      XCTAssertEqual(promises.count, 2)
+      XCTAssertNil(promises.last ?? nil)
+
+      promises.removeAll()
+      js.setUncaughtHandler(nil)
+      try js.eval("Promise.reject(new Error('expected on stderr')); 0")
+      js.runLoop()
+      XCTAssertEqual(messages, ["oopsie", "later"])
+      XCTAssertEqual(try js.eval("4 + 4").asNumber, 8)
+    }
+
+    XCTAssertEqual(dropped.count, 1, "the handler is released")
+  }
+
   func testExternals() throws {
     let dropped = Counter()
 
@@ -747,6 +789,30 @@ final class AntTests: XCTestCase {
     }
     released?.interrupt()
     runOnThread { [released] in released?.interrupt() }
+  }
+
+  func testHeapLimit() throws {
+    let js = try Isolate(options: Isolate.Options(heapLimit: 64 << 20))
+
+    let error = thrown { try js.eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()") }
+    XCTAssertTrue(error.isInterrupt, error.message)
+    XCTAssertTrue(error.isHeapLimitExceeded, error.message)
+    XCTAssertEqual(try error.value?.get("code").asString, "ERR_HEAP_LIMIT_EXCEEDED")
+    XCTAssertEqual(try js.eval("1 + 1").asNumber, 2)
+
+    let caught = thrown {
+      try js.eval("(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()")
+    }
+    XCTAssertTrue(caught.isHeapLimitExceeded, caught.message)
+    XCTAssertTrue(try js.eval("globalThis.caught").isUndefined)
+    XCTAssertEqual(try js.eval("1 + 1").asNumber, 2)
+
+    let plain = try Isolate(options: Isolate.Options(interruptible: true))
+    plain.interruptHandle.interrupt()
+    let stopped = thrown { try plain.eval("for (;;) {}") }
+    XCTAssertTrue(stopped.isInterrupt)
+    XCTAssertFalse(stopped.isHeapLimitExceeded)
+    XCTAssertFalse(AntError.typeError("host").isHeapLimitExceeded)
   }
 
   func testEvalWithTimeout() throws {

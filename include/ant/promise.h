@@ -15,9 +15,11 @@ ant_value_t js_mkgenerator(ant_t *js);
 
 bool js_mark_promise_trigger_queued(ant_t *js, ant_value_t promise);
 void js_process_promise_handlers(ant_t *js, ant_value_t promise);
+void Ant_Promise_RunReaction(ant_t *js, ant_value_t callback, ant_value_t next_promise, ant_value_t value, bool fulfilled);
+void Ant_Promise_SettleAllElement(ant_t *js, ant_value_t tracker, ant_value_t index, ant_value_t value, bool fulfilled);
 void js_mark_promise_trigger_dequeued(ant_t *js, ant_value_t promise);
 
-void js_mark_promise_rejection_handled_chain(ant_t *js, ant_value_t promise);
+void js_mark_promise_handled(ant_t *js, ant_value_t promise);
 void js_reject_promise(ant_t *js, ant_value_t promise, ant_value_t value);
 void js_resolve_promise(ant_t *js, ant_value_t promise, ant_value_t value);
 void js_fulfill_promise(ant_t *js, ant_value_t promise, ant_value_t value);

@@ -2,6 +2,7 @@ import * as http from 'node:http';
 import tls from 'node:tls';
 
 const TLS_SERVER_OPTION_KEYS = [
+  'ALPNCallback',
   'ALPNProtocols',
   'SNICallback',
   'allowPartialChain',
@@ -18,6 +19,7 @@ const TLS_SERVER_OPTION_KEYS = [
   'minVersion',
   'passphrase',
   'pfx',
+  'pskCallback',
   'rejectUnauthorized',
   'requestCert',
   'secureOptions',
@@ -125,10 +127,11 @@ export class Server extends tls.Server {
 
     super(split.tlsOptions);
     this.timeout = 0;
-    this.headersTimeout = 60000;
-    this.requestTimeout = 300000;
-    this.keepAliveTimeout = 5000;
-    this.maxHeadersCount = 2000;
+    this.headersTimeout = normalized.serverOptions?.headersTimeout ?? 60000;
+    this.requestTimeout = normalized.serverOptions?.requestTimeout ?? 300000;
+    this.keepAliveTimeout = normalized.serverOptions?.keepAliveTimeout ?? 5000;
+    this.connectionsCheckingInterval = normalized.serverOptions?.connectionsCheckingInterval ?? 30000;
+    this.maxHeadersCount = null;
     this._socketStates = new Set();
     this._closing = false;
 

@@ -63,8 +63,8 @@ loop, and a sandboxed isolate with a host module loader.
 
 ## The API in brief
 
-`ant.Isolate(bare=False, interruptible=False, args=())` creates an isolate; use it as a context
-manager or call `close()`.
+`ant.Isolate(bare=False, interruptible=False, heap_limit=None, args=())` creates an isolate; use it
+as a context manager or call `close()`.
 
 | Call | Result |
 | --- | --- |
@@ -78,6 +78,7 @@ manager or call `close()`.
 | `js.object(mapping)`, `js.array(items)`, `js.promise()`, `js.error(message, kind)` | new JavaScript values |
 | `js.function(callable, name=None, arity=None)` | a host function |
 | `js.external(obj)` | an opaque JavaScript object carrying any Python object |
+| `js.set_uncaught_handler(handler)` | calls `handler(promise, reason)` for uncaught errors; `None` clears it |
 | `js.wait(value)` | blocks until a promise settles, running the event loop |
 | `js.run_loop()`, `js.poll()`, `js.run_microtasks()` | event loop control |
 | `js.collect_garbage()` | a full collection |
@@ -169,6 +170,26 @@ with ant.Isolate(interruptible=True) as js:
   GIL for every call into the engine. A signal handler cannot: Python runs it
   on the main thread only after the call returns.
 
+## Limiting the heap
+
+`heap_limit=bytes` stops an isolate whose live heap (objects, arrays, strings
+and array buffer contents) is still larger than that after a full collection.
+It does not need `interruptible=True`.
+
+```python
+with ant.Isolate(heap_limit=64 << 20) as js:
+    try:
+        js.eval("const keep = []; for (;;) keep.push(new Array(1024).fill(0))")
+    except ant.HeapLimitExceeded:
+        print("too big")
+    js.eval("1 + 1")
+```
+
+The script unwinds like an interrupt: `try`/`catch` does not catch it and
+`finally` blocks do not run. The outermost call into the isolate raises
+`ant.HeapLimitExceeded`, a subclass of `ant.Interrupted` whose `value["code"]` is
+`"ERR_HEAP_LIMIT_EXCEEDED"`, and the isolate is usable again afterwards.
+
 ## Rules of the API
 
 - **One thread per isolate.** An isolate belongs to the OS thread that created
@@ -211,6 +232,14 @@ with ant.Isolate(interruptible=True) as js:
   resolves to: `resolve` returns a string key, an exports object, or `None`
   for not found; `load` returns module source as a string, or an exports
   object (a `dict` or a `Value`).
+- **Uncaught errors do not exit the process.** An unhandled promise rejection
+  reaches the `set_uncaught_handler` callable as `(promise, reason)`, and an
+  exception thrown from a callback such as a timer as `(None, reason)`, while
+  the event loop runs. JavaScript handlers such as
+  `process.on('unhandledRejection')` come first. Without a handler the error
+  is printed to stderr and the isolate carries on. An exception raised by the
+  handler is raised again in Python when the outermost call into the isolate
+  returns.
 - **Strings are UTF-8 at the boundary.** A lone surrogate in a Python string
   is replaced with U+FFFD on the way in. One in a JavaScript string comes out
   as a lone surrogate in the Python `str`.

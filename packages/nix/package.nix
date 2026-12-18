@@ -68,7 +68,7 @@ let
     src = ../..;
     inherit cargoRoot;
     name = "ant-rust-cargo-deps";
-    hash = "sha256-8ryp3LhKO+ZGQCBo0nxGzB3TNE70X0JCR9788wweVg0=";
+    hash = "sha256-NSAgqkrCg8w/K8258eE3E0ANayectpN/bUo3p/9aKxw=";
   };
   intlSources = linkFarm "ant-intl-sources" (lib.mapAttrsToList (name: source: {
     inherit name;
@@ -176,6 +176,10 @@ antStdenv.mkDerivation (finalAttrs: {
 
   preConfigure = ''
     ln -sfn ${toolsNodeModules}/node_modules src/tools/node_modules
+  '' + lib.optionalString stdenv.hostPlatform.isDarwin ''
+    # Darwin's default ar and ld use an older LLVM to read LTO bitcode.
+    export AR="${llvmPackages_23.llvm}/bin/llvm-ar"
+    export LDFLAGS="''${LDFLAGS:-} -Wl,-lto_library,${llvmPackages_23.llvm.lib}/lib/libLTO.dylib"
   '' + lib.optionalString enablePgo ''
     echo "==> PGO profile available: meson/pgo/profiles/${pgoFileName}"
   '';

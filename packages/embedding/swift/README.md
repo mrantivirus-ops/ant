@@ -127,6 +127,15 @@ do {
   and no loader. Install a `ModuleLoader` to decide what every import resolves
   to: `resolve` returns a string key, an exports object, or `nil` for "not
   found", and `load` returns module source or an exports object for a key.
+- **Uncaught errors.** An error nothing in JavaScript handles does not end the
+  process: it is printed to stderr and the isolate carries on.
+  `setUncaughtHandler { promise, reason in ... }` receives each one instead,
+  on the isolate's thread while the loop or microtasks run. `promise` is the
+  rejected promise for an unhandled rejection and `nil` for an exception
+  thrown from a callback such as a timer; `reason` is the rejection value or
+  the thrown value. JavaScript `unhandledRejection` handlers take precedence.
+  The closure may call back into the isolate, and `setUncaughtHandler(nil)`
+  removes it.
 
 ## Stopping a script
 
@@ -168,6 +177,28 @@ do {
   the watchdog, run, stop the watchdog.
 - `runMicrotasks()` and `runLoop()` do not throw; an interrupted job is
   stopped and they return.
+
+## Limiting the heap
+
+`Options(heapLimit:)` stops an isolate whose live heap (objects, arrays,
+strings and array buffer contents) still exceeds that many bytes after a full
+collection. Zero, the default, means no limit. It does not need
+`interruptible`.
+
+```swift
+let js = try Isolate(options: Isolate.Options(heapLimit: 64 << 20))
+
+do {
+  try js.eval(untrusted)
+} catch let error as AntError where error.isHeapLimitExceeded {
+  print("out of memory")
+}
+```
+
+The script unwinds exactly as it does for an interrupt, so `try`/`catch` cannot
+swallow it and the isolate is usable again afterwards. The error's
+`isInterrupt` is true as well, and the thrown value's `code` is
+`ERR_HEAP_LIMIT_EXCEEDED`.
 
 `eval(_:timeout:)` does all of that for one script:
 

@@ -27,7 +27,7 @@ interface Versions {
   uv: string;
   modules: string;
   napi: string;
-  wamr: string;
+  silverfir: string;
   boringssl?: string;
   openssl?: string;
 }
@@ -113,6 +113,7 @@ interface Process {
   abort(): never;
   cwd(): string;
   chdir(directory: string): void;
+  execve?(execPath: string, args?: readonly string[], env?: Record<string, string>): never;
   uptime(): number;
   hrtime: HrTime;
   memoryUsage: MemoryUsageFn;

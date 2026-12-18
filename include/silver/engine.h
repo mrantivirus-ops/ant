@@ -32,38 +32,17 @@ typedef enum {
 } sv_define_method_flags_t;
 
 typedef enum {
-  SV_OPF_JIT_ELIGIBLE               = 1u << 0,
-  SV_OPF_JIT_INLINEABLE             = 1u << 1,
-  SV_OPF_JIT_NEEDS_BAILOUT          = 1u << 2,
-  SV_OPF_JIT_NEEDS_INC_LOCAL        = 1u << 3,
-  SV_OPF_JIT_NEEDS_ARGS_BUF         = 1u << 4,
-  SV_OPF_JIT_NEEDS_TCO_ARGS         = 1u << 5,
-  SV_OPF_JIT_NEEDS_ITER_ROOTS       = 1u << 6,
-  SV_OPF_JIT_NEEDS_CLOSE_UPVAL      = 1u << 7,
-  SV_OPF_JIT_NEEDS_IC_EPOCH         = 1u << 8,
-  SV_OPF_JIT_LOCAL_NUMERIC_BAILOUT  = 1u << 9,
-  SV_OPF_JIT_BRANCH32               = 1u << 10,
-  SV_OPF_JIT_BRANCH8                = 1u << 11,
-  SV_OPF_JIT_OSR_BACKEDGE           = 1u << 12,
-  SV_OPF_BUILDER_TARGET             = 1u << 13,
-  SV_OPF_JIT_INLINE_ARGC            = 1u << 14,
-  SV_OPF_TERMINAL                   = 1u << 15,
-  SV_OPF_SLOT_READ                  = 1u << 16,
-  SV_OPF_SLOT_WRITE                 = 1u << 17,
-  SV_OPF_SLOT_FRAME                 = 1u << 18,
-  SV_OPF_MARKER                     = 1u << 19,
-  SV_OPF_JIT_QUIET_INELIGIBLE       = 1u << 20,
-  SV_OPF_OPT_NATIVE                 = 1u << 21,
-  SV_OPF_OPT_NO_GENERIC             = 1u << 22,
-  SV_OPF_LABEL_NOT_EDGE             = 1u << 23,
-  SV_OPF_OPT_HANDLER                = 1u << 24,
-  SV_OPF_OPT_ROOT_ONLY              = 1u << 25,
-  SV_OPF_OPT_INLINE_IN_TRY          = 1u << 26,
-  SV_OPF_JIT_INLINE_SIDE_EFFECT     = 1u << 27,
-  SV_OPF_JIT_INLINE_GUARD_RESTART   = 1u << 28,
-  SV_OPF_JIT_INLINE_AFTER_EFFECT    = 1u << 29,
-  SV_OPF_OPT_COLD                   = 1u << 30,
+#define SV_OPF(name) SV_OPF_BIT_##name,
+#include "silver/opcode_flags.h"
+  SV_OPF_BIT__COUNT
+} sv_opcode_flag_bit_t;
+
+typedef enum {
+#define SV_OPF(name) SV_OPF_##name = 1u << SV_OPF_BIT_##name,
+#include "silver/opcode_flags.h"
 } sv_opcode_flags_t;
+
+static_assert(SV_OPF_BIT__COUNT <= 32, "opcode flags must fit in 32 bits");
 
 typedef enum {
 #define OP_DEF(name, size, n_pop, n_push, f) OP_##name,
@@ -152,7 +131,7 @@ static inline bool sv_op_is_yield_star(sv_op_t op) {
 }
 
 static_assert(
-  OP_YIELD_STAR_ASYNC_RESULT - OP_YIELD_STAR_INIT == 6, 
+  OP_YIELD_STAR_ASYNC_RESULT - OP_YIELD_STAR_INIT == 4, 
   "yield* opcodes must stay contiguous"
 );
 
@@ -615,6 +594,7 @@ typedef struct {
   
   bool ctor_proto_shape_registered;
   uint8_t poly_recompiles;
+  uint16_t jit_fallback_windows;
   
   struct sv_jit_await_map *jit_await_map;
   const struct sv_try_table *try_table;
@@ -1579,11 +1559,6 @@ static inline bool sv_is_strict_context(ant_t *js) {
 
 static inline ant_value_t sv_vm_get_new_target(const sv_vm_t *vm) {
   if (vm && vm->fp >= 0) return vm->frames[vm->fp].new_target;
-  return Ant_Value_Undefined;
-}
-
-static inline ant_value_t sv_vm_get_super_val(const sv_vm_t *vm) {
-  if (vm && vm->fp >= 0) return vm->frames[vm->fp].super_val;
   return Ant_Value_Undefined;
 }
 

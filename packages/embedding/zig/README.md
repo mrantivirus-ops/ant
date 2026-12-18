@@ -117,6 +117,27 @@ js.setModuleLoader(Loader, &loader);
 `load` returns a source string or an exports object. A bare isolate has no
 `node:` or host modules, so the loader is the only way to import anything.
 
+### Uncaught errors
+
+```zig
+const Reporter = struct {
+    pub fn uncaught(self: *Reporter, js: *ant.Isolate, promise: ?ant.Value, reason: ant.Value) void { ... }
+};
+
+js.setUncaughtHandler(Reporter, &reporter);
+js.clearUncaughtHandler();
+```
+
+An isolate never exits the process on an uncaught error. By default the error
+is printed to stderr and the isolate keeps running; with a handler set,
+`uncaught` is called instead, on the isolate's thread while the loop or
+microtasks run, and may call back into the isolate. `promise` is the rejected
+promise for an unhandled rejection and `null` for an exception thrown from a
+callback such as a timer; `reason` is the rejection or thrown value. JavaScript
+handlers (`process.on('unhandledRejection')`, `onunhandledrejection`) take
+precedence when present. The handler pointer must stay valid until it is
+replaced, cleared, or the isolate is destroyed.
+
 ### Stopping a script
 
 An isolate created with `.interruptible = true` can be stopped from another
@@ -161,6 +182,27 @@ if (result) |_| {} else |_| {
 - Only JavaScript is interrupted. A script blocked inside a host function keeps
   waiting until that function returns.
 - On an isolate created without the option, `interrupt()` has no effect.
+
+### Heap limit
+
+`.heap_limit` caps the isolate's live heap in bytes: objects, arrays, strings
+and array buffer contents. `0`, the default, means no limit, and the option does
+not need `.interruptible`.
+
+```zig
+const js = try ant.Isolate.init(.{ .heap_limit = 64 << 20 });
+defer js.deinit();
+
+if (js.eval("const keep = []; for (;;) keep.push(new Array(1024).fill(0))")) |_| {} else |_| {
+    if (js.exception().?.isHeapLimit()) std.debug.print("out of memory\n", .{});
+}
+```
+
+- A script that is still over the limit after a full collection unwinds like an
+  interrupt: `try`/`catch` cannot swallow it, the outermost call returns
+  `error.JsException`, and `js.exception().?` answers true to both
+  `isInterrupt()` and `isHeapLimit()`. The thrown error's `code` is
+  `ERR_HEAP_LIMIT_EXCEEDED`; after that the isolate is usable again.
 
 ## Rules
 

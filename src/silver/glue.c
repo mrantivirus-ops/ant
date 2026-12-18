@@ -64,21 +64,8 @@ ant_value_t Ant_Silver_InvokeNativeScoped(
   return result;
 }
 
-int64_t jit_helper_stack_overflow(ant_t *js) {
-  volatile char marker;
-  uintptr_t curr = (uintptr_t)&marker;
-  if (js->cstk.limit == 0 || js->cstk.base == NULL) return 0;
-  uintptr_t base = (uintptr_t)js->cstk.base;
-  size_t used = (base > curr) ? (base - curr) : (curr - base);
-  return used > js->cstk.limit ? 1 : 0;
-}
-
 ant_value_t jit_helper_stack_overflow_error(sv_vm_t *vm, ant_t *js) {
   return js_mkerr_typed(js, JS_ERR_RANGE | JS_ERR_NO_STACK, "Maximum call stack size exceeded");
-}
-
-ant_value_t jit_helper_normalize_sloppy_this(ant_t *js, ant_value_t value) {
-  return js_normalize_sloppy_this(js, value);
 }
 
 ant_value_t jit_helper_add(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r) {
@@ -491,17 +478,13 @@ ant_value_t jit_helper_put_eval_global(
 }
 
 ant_value_t jit_helper_delete_eval_var(
-  ant_t *js, sv_closure_t *closure,
-  const char *str, uint32_t len
+  ant_t *js, sv_closure_t *closure, const char *str, uint32_t len
 ) {
   return sv_env_delete(js, jit_eval_env(js, closure), str, len);
 }
 
-ant_value_t jit_helper_special_obj(sv_vm_t *vm, ant_t *js, uint32_t which) {
-  if (which == SV_SPECIAL_NEW_TARGET) return sv_vm_get_new_target(vm);
-  if (which == SV_SPECIAL_SUPER) return sv_vm_get_super_val(vm);
-  if (which == SV_SPECIAL_MODULE_IMPORT) return js_get_module_import_binding(js);
-  return Ant_Value_Undefined;
+ant_value_t jit_helper_module_import(ant_t *js, sv_closure_t *closure) {
+  return js_get_module_import_binding(js, mkref(kTypeFunction, closure));
 }
 
 ant_value_t jit_helper_strict_arguments(
@@ -648,16 +631,9 @@ ant_value_t jit_helper_sne(sv_vm_t *vm, ant_t *js, ant_value_t l, ant_value_t r)
   return mkval(kTypeBool, !strict_eq_values(js, l, r));
 }
 
-ant_value_t jit_helper_not(sv_vm_t *vm, ant_t *js, ant_value_t v) {
-  return mkval(kTypeBool, !js_truthy(js, v));
-}
-
 ant_value_t jit_helper_instanceof(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t l, ant_value_t r,
-  sv_func_t *func, int32_t bc_off
+  ant_t *js, ant_value_t l, ant_value_t r, sv_func_t *func, int32_t bc_off
 ) {
-  (void)vm;
   uint8_t *ip = NULL;
   if (func && bc_off >= 0 && bc_off < func->code_len) ip = func->code + bc_off;
   return sv_instanceof_ic_eval(js, l, r, func, ip);
@@ -1457,14 +1433,6 @@ ant_value_t jit_helper_get_length_inline(ant_t *js, ant_value_t obj) {
   return SV_JIT_BAILOUT;
 }
 
-ant_value_t jit_helper_put_field(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj,
-  ant_value_t val, const char *str, uint32_t len
-) {
-  ant_value_t key = js_mkstr(js, str, len);
-  return js_setprop(js, obj, key, val);
-}
-
 typedef struct { int fp; bool strict; } jit_mode_t;
 
 static inline jit_mode_t jit_mode_enter(ant_t *js, bool strict) {
@@ -1545,48 +1513,9 @@ ant_value_t jit_helper_get_elem(
   return jit_get_elem_value(js, obj, key, func, bc_off);
 }
 
-// TODO: x-macro?
-ant_value_t jit_helper_put_global(
-  sv_vm_t *vm, ant_t *js, ant_value_t val,
-  const char *str, uint32_t len, int is_strict
-) {
-  return sv_global_put(js, str, len, val, is_strict != 0);
-}
-
-ant_value_t jit_helper_put_private(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t obj, ant_value_t val, ant_value_t token
-) {
-  return sv_private_put_value(vm, js, obj, val, token);
-}
-
-ant_value_t jit_helper_def_private(
-  sv_vm_t *vm, ant_t *js,
-  ant_value_t obj, ant_value_t token, ant_value_t val, int32_t kind
-) {
-  return sv_private_define(js, obj, token, val, (uint8_t)kind);
-}
-
-ant_value_t jit_helper_get_private(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token
-) {
-  return sv_private_get_value(vm, js, obj, token, false);
-}
-
-ant_value_t jit_helper_get_private_opt(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token
-) {
-  return sv_private_get_value(vm, js, obj, token, true);
-}
-
-ant_value_t jit_helper_has_private(
-  sv_vm_t *vm, ant_t *js, ant_value_t obj, ant_value_t token
-) {
-  if (!is_object_type(obj))
-    return js_mkerr_typed(js, JS_ERR_TYPE, "Right operand of private brand check must be an object");
-  return Ant_Value_FromBool(sv_private_find_entry(obj, token) != NULL);
-}
-// END TODO
+#define JIT_FORWARD(name, params, expr) \
+  ant_value_t jit_helper_##name params { return expr; }
+#include "silver/glue_forwards.h"
 
 ant_value_t jit_helper_spread(sv_vm_t *vm, ant_t *js, ant_value_t arr, ant_value_t iterable) {
   GC_ROOT_SCOPE(root_mark, js);

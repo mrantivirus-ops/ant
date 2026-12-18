@@ -13,7 +13,7 @@ from types import TracebackType
 from typing import Any, Callable, Deque, Dict, Iterable, Iterator, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Type as Class
 
 from . import _lib
-from ._types import UNDEFINED, Call, ErrorKind, Interrupted, JSError, Type, Undefined
+from ._types import UNDEFINED, Call, ErrorKind, HeapLimitExceeded, Interrupted, JSError, Type, Undefined
 from ._value import Value
 
 _EXTERNAL_TAG = c_char()
@@ -72,8 +72,24 @@ def _load_callback(owner: "weakref.ref[Isolate]") -> Any:
     return _lib.LoadFn(invoke)
 
 
+def _uncaught_callback(owner: "weakref.ref[Isolate]") -> Any:
+    def invoke(_js: Any, promise: int, reason: int, _data: Any) -> None:
+        isolate = owner()
+        if isolate is not None:
+            isolate._uncaught(promise, reason)
+
+    return _lib.UncaughtFn(invoke)
+
+
 class Isolate:
-    def __init__(self, *, bare: bool = False, interruptible: bool = False, args: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        *,
+        bare: bool = False,
+        interruptible: bool = False,
+        heap_limit: Optional[int] = None,
+        args: Sequence[str] = (),
+    ) -> None:
         self._ptr: Optional[int] = None
         self._lib = _lib.library()
         self._thread = threading.get_ident()
@@ -87,6 +103,7 @@ class Isolate:
         self._depth = 0
         self._calls: List[Call] = []
         self._loader: Optional[ModuleLoader] = None
+        self._uncaught_handler: Optional[Callable[[Optional[Value], Value], Any]] = None
         self._interrupt: Optional[BaseException] = None
         self._iterator: Optional[Value] = None
 
@@ -100,6 +117,7 @@ class Isolate:
         self._on_finalize = _finalize_callback(owner)
         self._on_resolve = _resolve_callback(owner)
         self._on_load = _load_callback(owner)
+        self._on_uncaught = _uncaught_callback(owner)
 
         options = _lib.Options(
             flags=(_lib.BARE if bare else 0) | (_lib.INTERRUPTIBLE if interruptible else 0),
@@ -107,6 +125,7 @@ class Isolate:
             argv=self._argv,
             stack_base=None,
             stack_limit=0,
+            heap_limit=heap_limit or 0,
         )
         pointer = self._lib.Ant_Embed_Create(byref(options))
         if not pointer:
@@ -213,6 +232,7 @@ class Isolate:
         self._pending.clear()
         self._calls.clear()
         self._loader = None
+        self._uncaught_handler = None
         self._interrupt = None
         released, self._bindings = self._bindings, {}
         dead, self._dead = self._dead, []
@@ -257,6 +277,10 @@ class Isolate:
         if ok:
             return value
         if self._lib.Ant_Embed_IsInterrupt(out.value):
+            code = c_uint64()
+            if self._lib.Ant_Embed_Get(self._ptr, out.value, b"code", 4, byref(code)):
+                if self._read_string(code.value) == "ERR_HEAP_LIMIT_EXCEEDED":
+                    raise HeapLimitExceeded(value)
             raise Interrupted(value)
         raise JSError(value)
 
@@ -398,6 +422,19 @@ class Isolate:
             return True
         except BaseException as error:
             return self._throw(error, result)
+        finally:
+            self._depth -= 1
+
+    def _uncaught(self, promise: int, reason: int) -> None:
+        self._depth += 1
+        try:
+            handler = self._uncaught_handler
+            if handler is not None:
+                rejected = None if self._lib.Ant_Embed_TypeOf(promise) == Type.UNDEFINED else self._wrap(promise)
+                handler(rejected, self._wrap(reason))
+        except BaseException as error:
+            if self._interrupt is None or not isinstance(error, Exception):
+                self._interrupt = error
         finally:
             self._depth -= 1
 
@@ -579,6 +616,14 @@ class Isolate:
             self._lib.Ant_Embed_SetModuleLoader(self._ptr, _lib.ResolveFn(0), _lib.LoadFn(0), None)
         else:
             self._lib.Ant_Embed_SetModuleLoader(self._ptr, self._on_resolve, self._on_load, None)
+
+    def set_uncaught_handler(self, handler: Optional[Callable[[Optional[Value], Value], Any]]) -> None:
+        self._enter()
+        self._uncaught_handler = handler
+        if handler is None:
+            self._lib.Ant_Embed_SetUncaughtHandler(self._ptr, _lib.UncaughtFn(0), None)
+        else:
+            self._lib.Ant_Embed_SetUncaughtHandler(self._ptr, self._on_uncaught, None)
 
     def wait(self, value: Any) -> Value:
         self._enter()

@@ -143,6 +143,8 @@ static ant_value_t js_http_parser_create_request_parser(ant_params_t) {
   ant_http1_conn_parser_init(cp);
   if (nargs > 0 && vtype(args[0]) == kTypeNumber && Ant_Value_AsNumberUnchecked(args[0]) >= 1)
     cp->ctx.header_limit = (size_t)Ant_Value_AsNumberUnchecked(args[0]);
+  if (nargs > 1 && vtype(args[1]) == kTypeNumber && Ant_Value_AsNumberUnchecked(args[1]) >= 1)
+    cp->ctx.header_count_limit = (size_t)Ant_Value_AsNumberUnchecked(args[1]);
 
   ant_value_t obj = Ant_Object_CreateBare(js);
   js_set_native(obj, cp, HTTP_REQUEST_PARSER_NATIVE_TAG);
@@ -167,9 +169,10 @@ static ant_value_t js_http_parser_feed_request_parser(ant_params_t) {
   if (result == ANT_HTTP1_PARSE_ERROR) {
     ant_http1_free_parsed_request(&head);
     bool overflow = cp->ctx.header_overflow;
+    bool extensions = cp->ctx.chunk_extension_overflow;
     return http_parser_make_error(
-      js, overflow ? "Header overflow" : llhttp_get_error_reason(&cp->parser),
-      overflow ? "HPE_HEADER_OVERFLOW" : llhttp_errno_name(llhttp_get_errno(&cp->parser)), consumed
+      js, overflow ? "Header overflow" : extensions ? "Chunk extensions overflow" : llhttp_get_error_reason(&cp->parser),
+      overflow ? "HPE_HEADER_OVERFLOW" : extensions ? "HPE_CHUNK_EXTENSIONS_OVERFLOW" : llhttp_errno_name(llhttp_get_errno(&cp->parser)), consumed
     );
   }
 

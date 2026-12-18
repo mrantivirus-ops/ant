@@ -87,6 +87,8 @@ static inline bool isolate_arenas_init(ant_t *js, const ant_isolate_options_t *o
 }
 
 static ant_t *isolate_init(void *buf, size_t len, const ant_isolate_options_t *options) {
+  Ant_Hash_Initialize();
+
   #if UINTPTR_MAX > 9007199254740991ULL
   Ant_Assert(
     (uintptr_t)buf <= ((1ULL << 53) - 1),
@@ -149,7 +151,9 @@ static ant_t *isolate_init(void *buf, size_t len, const ant_isolate_options_t *o
     return NULL;
   }
   
+  main_realm->js = js;
   main_realm->is_main = true;
+  
   Ant_List_Insert(&js->realms, main_realm);
   js->realm = js->main_realm = main_realm;
 
@@ -355,6 +359,7 @@ void Ant_Destroy(ant_t *js) {
 
   ant_ptr_pair_free(&js->cfunc_promoted);
   ant_ptr_pair_free(&js->cfunc_named);
+  ant_cfunc_records_destroy(js);
 
   js_pool_destroy(&js->pool.rope);
   js_pool_destroy(&js->rope_gc.young);
@@ -370,17 +375,6 @@ void Ant_Destroy(ant_t *js) {
   intern_table_free(js);
 
   if (js->owns_mem) free(js);
-}
-
-bool js_chkargs(ant_args_t, const char *spec) {
-  int i = 0, ok = 1;
-  for (; ok && i < nargs && spec[i]; i++) {
-    uint8_t t = vtype(args[i]), c = (uint8_t) spec[i];
-    ok = (c == 'b' && t == kTypeBool) || (c == 'd' && t == kTypeNumber) ||
-         (c == 's' && t == kTypeString) || (c == 'j');
-  }
-  if (spec[i] != '\0' || i != nargs) ok = 0;
-  return ok;
 }
 
 sv_func_t *js_compile_parsed_bytecode(
@@ -672,7 +666,6 @@ enum {
   EVAL_OP_BLOCKED = 0,
   EVAL_OP_PLAIN,
   EVAL_OP_FORWARD_JUMP,
-  EVAL_OP_FORWARD_JUMP8,
 };
 
 static const uint8_t eval_op_kind[OP__COUNT] = {
@@ -689,7 +682,6 @@ static bool Eval_BytecodeIsSideEffectFree(const sv_func_t *func) {
     switch (eval_op_kind[*ip]) {
       case EVAL_OP_PLAIN: break;
       case EVAL_OP_FORWARD_JUMP: if (sv_get_i32(ip + 1) < 0) return false; break;
-      case EVAL_OP_FORWARD_JUMP8: if (sv_get_i8(ip + 1) < 0) return false; break;
       default: return false;
     }
     
@@ -756,10 +748,6 @@ ant_value_t sv_call_native(ant_t *js, ant_value_t func, ant_value_t this_val, an
     
     if (vtype(cfunc_slot) == kTypeBuiltin)
       return sv_invoke_builtin(js, cfunc_slot, this_val, func, args, nargs, new_target);
-      
-    ant_value_t builtin_slot = obj_extra_get(func_obj, SLOT_BUILTIN);
-    if (vtype(builtin_slot) == kTypeNumber && (int)Ant_Value_AsNumberUnchecked(builtin_slot) == BUILTIN_OBJECT)
-      return sv_invoke_native(js, builtin_Object, this_val, func, args, nargs, new_target);
   }
 
   return js_mkerr_typed(js, JS_ERR_TYPE, "%s is not a function", typestr(vtype(func)));

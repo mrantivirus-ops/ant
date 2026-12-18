@@ -13,6 +13,7 @@ pub const Options = struct {
     args: []const []const u8 = &.{},
     stack_base: ?*anyopaque = null,
     stack_limit: usize = 0,
+    heap_limit: usize = 0,
     allocator: std.mem.Allocator = std.heap.c_allocator,
 };
 
@@ -40,6 +41,7 @@ pub const Isolate = struct {
     allocator: std.mem.Allocator,
     pending: ?Pending = null,
     loader_data: ?*anyopaque = null,
+    uncaught_data: ?*anyopaque = null,
     argv: []?[*:0]u8 = &.{},
     interrupt_target: *InterruptHandle.Target,
 
@@ -71,6 +73,7 @@ pub const Isolate = struct {
             .argv = if (options.args.len == 0) null else argv.ptr,
             .stack_base = options.stack_base,
             .stack_limit = options.stack_limit,
+            .heap_limit = options.heap_limit,
         };
 
         const ptr = c.Ant_Embed_Create(&raw_options) orelse return error.IsolateCreateFailed;
@@ -155,6 +158,25 @@ pub const Isolate = struct {
 
         self.loader_data = loader;
         c.Ant_Embed_SetModuleLoader(self.ptr, Bridge.resolve, Bridge.load, self);
+    }
+
+    pub fn setUncaughtHandler(self: *Isolate, comptime Handler: type, handler: *Handler) void {
+        const Bridge = struct {
+            fn uncaught(_: *c.Isolate, rejected: u64, reason: u64, data: ?*anyopaque) callconv(.c) void {
+                const js: *Isolate = @ptrCast(@alignCast(data.?));
+                const state: *Handler = @ptrCast(@alignCast(js.uncaught_data orelse return));
+                const from = js.wrap(rejected);
+                Handler.uncaught(state, js, if (from.isUndefined()) null else from, js.wrap(reason));
+            }
+        };
+
+        self.uncaught_data = handler;
+        c.Ant_Embed_SetUncaughtHandler(self.ptr, Bridge.uncaught, self);
+    }
+
+    pub fn clearUncaughtHandler(self: *Isolate) void {
+        c.Ant_Embed_SetUncaughtHandler(self.ptr, null, null);
+        self.uncaught_data = null;
     }
 
     pub fn global(self: *Isolate) Value {
@@ -530,6 +552,15 @@ pub const Value = struct {
 
     pub fn isInterrupt(self: Value) bool {
         return c.Ant_Embed_IsInterrupt(self.raw);
+    }
+
+    pub fn isHeapLimit(self: Value) bool {
+        if (!self.isInterrupt()) return false;
+        const key = "code";
+        var out = c.Ant_Embed_Undefined();
+        if (!c.Ant_Embed_Get(self.js.ptr, self.raw, key.ptr, key.len, &out)) return false;
+        const code = self.js.wrap(out).slice() orelse return false;
+        return std.mem.eql(u8, code, "ERR_HEAP_LIMIT_EXCEEDED");
     }
 
     pub fn strictEquals(self: Value, other: Value) bool {

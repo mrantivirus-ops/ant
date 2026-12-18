@@ -52,6 +52,10 @@ public final class Isolate implements AutoCloseable {
       ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
     )
   );
+  private static final MemorySegment UNCAUGHT_STUB = stub(
+    "onUncaught",
+    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)
+  );
   private static final MemorySegment FINALIZE_STUB = stub("onFinalize", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
 
   final Thread owner;
@@ -74,6 +78,7 @@ public final class Isolate implements AutoCloseable {
   private volatile MemorySegment target;
   private MemorySegment js;
   private ModuleLoader loader;
+  private UncaughtHandler uncaughtHandler;
   private int nextBinding = 1;
   private int handles;
   private int depth;
@@ -82,6 +87,7 @@ public final class Isolate implements AutoCloseable {
     private boolean bare;
     private boolean interruptible;
     private String[] args = new String[0];
+    private long heapLimit;
 
     public Options bare() {
       bare = true;
@@ -95,6 +101,12 @@ public final class Isolate implements AutoCloseable {
 
     public Options args(String... args) {
       this.args = args == null ? new String[0] : args.clone();
+      return this;
+    }
+
+    public Options heapLimit(long bytes) {
+      if (bytes < 0) throw new IllegalArgumentException("a heap limit must not be negative");
+      heapLimit = bytes;
       return this;
     }
   }
@@ -143,7 +155,7 @@ public final class Isolate implements AutoCloseable {
     }
   }
 
-  private Isolate(boolean bare, boolean interruptible, String[] args) {
+  private Isolate(boolean bare, boolean interruptible, String[] args, long heapLimit) {
     Thread current = Thread.currentThread();
     if (current.isVirtual()) {
       throw new IllegalStateException("an isolate cannot be created on a virtual thread; use a platform thread");
@@ -168,8 +180,9 @@ public final class Isolate implements AutoCloseable {
       this.number = arena.allocate(ValueLayout.JAVA_DOUBLE);
       this.length = arena.allocate(ValueLayout.JAVA_LONG);
 
-      MemorySegment options = arena.allocate(32, 8);
+      MemorySegment options = arena.allocate(40, 8);
       options.set(ValueLayout.JAVA_INT, 0, (bare ? FLAG_BARE : 0) | (interruptible ? FLAG_INTERRUPTIBLE : 0));
+      options.set(ValueLayout.JAVA_LONG, 32, heapLimit);
 
       if (args.length > 0) {
         MemorySegment argv = arena.allocate(ValueLayout.ADDRESS, args.length + 1L);
@@ -198,16 +211,16 @@ public final class Isolate implements AutoCloseable {
   }
 
   public static Isolate create(String... args) {
-    return new Isolate(false, false, args == null ? new String[0] : args.clone());
+    return new Isolate(false, false, args == null ? new String[0] : args.clone(), 0);
   }
 
   public static Isolate create(Options options) {
     Objects.requireNonNull(options, "options");
-    return new Isolate(options.bare, options.interruptible, options.args.clone());
+    return new Isolate(options.bare, options.interruptible, options.args.clone(), options.heapLimit);
   }
 
   public static Isolate bare() {
-    return new Isolate(true, false, new String[0]);
+    return new Isolate(true, false, new String[0], 0);
   }
 
   public static String version() {
@@ -269,6 +282,15 @@ public final class Isolate implements AutoCloseable {
       return isolate.load(key, result.reinterpret(8));
     } catch (Throwable error) {
       return false;
+    }
+  }
+
+  private static void onUncaught(MemorySegment js, long promise, long reason, MemorySegment data) {
+    try {
+      Isolate isolate = ISOLATES.get((int) data.address());
+      if (isolate != null) isolate.uncaught(promise, reason);
+    } catch (Throwable error) {
+      return;
     }
   }
 
@@ -338,6 +360,19 @@ public final class Isolate implements AutoCloseable {
       return true;
     } catch (Throwable error) {
       return fail(error, result);
+    } finally {
+      depth--;
+    }
+  }
+
+  private void uncaught(long promise, long reason) {
+    depth++;
+
+    try {
+      UncaughtHandler current = uncaughtHandler;
+      if (current != null) current.handle(this, promise == UNDEFINED ? null : wrap(promise), wrap(reason));
+    } catch (Throwable error) {
+      owner.getUncaughtExceptionHandler().uncaughtException(owner, error);
     } finally {
       depth--;
     }
@@ -439,7 +474,20 @@ public final class Isolate implements AutoCloseable {
 
   JsException thrown(Value value) {
     String message = describe(value);
-    return new JsException(message, value, Native.isInterrupt(value.raw()));
+    boolean interrupt = Native.isInterrupt(value.raw());
+    return new JsException(message, value, interrupt, interrupt && isHeapLimit(value));
+  }
+
+  private boolean isHeapLimit(Value value) {
+    MemorySegment raw = enter();
+
+    try (Arena scratch = Arena.ofConfined()) {
+      MemorySegment name = utf8(scratch, "code");
+      if (!Native.get(raw, check(value), name, name.byteSize(), out)) return false;
+      return "ERR_HEAP_LIMIT_EXCEEDED".equals(stringData(raw, out.get(ValueLayout.JAVA_LONG, 0)));
+    } finally {
+      Reference.reachabilityFence(value);
+    }
   }
 
   Value finish(boolean ok) {
@@ -734,6 +782,17 @@ public final class Isolate implements AutoCloseable {
     }
   }
 
+  public void setUncaughtHandler(UncaughtHandler handler) {
+    MemorySegment raw = enter();
+    this.uncaughtHandler = handler;
+
+    if (handler == null) {
+      Native.setUncaughtHandler(raw, MemorySegment.NULL, MemorySegment.NULL);
+    } else {
+      Native.setUncaughtHandler(raw, UNCAUGHT_STUB, MemorySegment.ofAddress(id));
+    }
+  }
+
   public Value await(Object item) {
     MemorySegment raw = enter();
     Value value = value(item);
@@ -791,6 +850,7 @@ public final class Isolate implements AutoCloseable {
 
     js = null;
     loader = null;
+    uncaughtHandler = null;
     handles = 0;
     ISOLATES.remove(id);
     released.clear();

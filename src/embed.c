@@ -21,6 +21,7 @@
 #include "esm/loader.h"
 #include "esm/library.h"
 #include "silver/vm.h"
+#include "modules/atomics.h"
 #include "modules/microtasks.h"
 
 static constexpr uint32_t EMBED_FUNCTION_TAG = Ant_NativeTag("EMBF");
@@ -44,6 +45,8 @@ struct ant_embed_state {
   ant_embed_resolve_fn resolve;
   ant_embed_load_fn load;
   void *loader_data;
+  ant_embed_uncaught_fn uncaught;
+  void *uncaught_data;
   void *data;
   uint32_t host_depth;
 };
@@ -69,6 +72,7 @@ static char *Name_Copy(const char *name, size_t len) {
 static void Interrupt_Settle(ant_t *js) {
   if (!js->terminating || (js->embed && js->embed->host_depth)) return;
   js->terminating = false;
+  js->gc.heap_limit_hit = false;
   atomic_store_explicit(&js->interrupt_pending, 0, memory_order_relaxed);
 }
 
@@ -193,6 +197,17 @@ static ant_value_t Loader_Load(ant_t *js, const char *key, void *data) {
   return is_err(result) ? Ant_Value_Undefined : result;
 }
 
+bool embed_report_uncaught(ant_t *js, ant_value_t promise, ant_value_t reason) {
+  ant_embed_state_t *state = js->embed;
+  if (!state || !state->uncaught) return false;
+
+  state->host_depth++;
+  state->uncaught(js, promise, reason, state->uncaught_data);
+  state->host_depth--;
+
+  return true;
+}
+
 void gc_mark_embed(ant_t *js, gc_mark_fn mark) {
   ant_embed_state_t *state = js->embed;
   if (!state) return;
@@ -234,18 +249,22 @@ ant_t *Ant_Embed_Create(const ant_embed_options_t *options) {
 
   ant_t *js = Ant_Create(&isolate);
   if (!js) return NULL;
-  if (options->flags & ANT_EMBED_INTERRUPTIBLE) js->interrupts_armed = true;
+
+  js->uncaught_nonfatal = true;
+  if (options->flags & ANT_EMBED_INTERRUPTIBLE || options->heap_limit) js->interrupts_armed = true;
 
   if (options->flags & ANT_EMBED_BARE) {
-    if (ant_bootstrap_bare(js)) return js;
-    Ant_Destroy(js);
-    return NULL;
+    if (!ant_bootstrap_bare(js)) {
+      Ant_Destroy(js);
+      return NULL;
+    }
+  } else {
+    bool has_argv = options->argc > 0 && options->argv;
+    ant_runtime_init(js, has_argv ? options->argc : 1, has_argv ? options->argv : default_argv, NULL);
+    ant_bootstrap_modules(js);
   }
 
-  bool has_argv = options->argc > 0 && options->argv;
-  ant_runtime_init(js, has_argv ? options->argc : 1, has_argv ? options->argv : default_argv, NULL);
-  ant_bootstrap_modules(js);
-
+  if (options->heap_limit) gc_set_heap_limit(js, options->heap_limit);
   return js;
 }
 
@@ -640,11 +659,19 @@ bool Ant_Embed_Poll(ant_t *js) {
 }
 
 void Ant_Embed_Interrupt(ant_t *js) {
-  if (js->interrupts_armed) atomic_store_explicit(&js->interrupt_pending, 1, memory_order_relaxed);
+  if (!js->interrupts_armed) return;
+  atomic_store_explicit(&js->interrupt_pending, 1, memory_order_relaxed);
+  atomics_wake_isolate(js);
 }
 
 void Ant_Embed_ClearInterrupt(ant_t *js) {
   atomic_store_explicit(&js->interrupt_pending, 0, memory_order_relaxed);
+}
+
+void Ant_Embed_SetUncaughtHandler(ant_t *js, ant_embed_uncaught_fn handler, void *data) {
+  ant_embed_state_t *state = State_Get(js);
+  state->uncaught = handler;
+  state->uncaught_data = data;
 }
 
 bool Ant_Embed_IsInterrupt(ant_value_t value) {

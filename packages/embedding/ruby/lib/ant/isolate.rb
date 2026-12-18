@@ -17,7 +17,7 @@ module Ant
       end
     end
 
-    def initialize(bare: false, interruptible: false, args: [])
+    def initialize(bare: false, interruptible: false, heap_limit: nil, args: [])
       @thread = Thread.current
       @fiber = Fiber.current
       @released = Thread::Queue.new
@@ -28,6 +28,7 @@ module Ant
       @depth = 0
       @pending = nil
       @loader = nil
+      @uncaught = nil
       @global = nil
       @closing = false
       @interruptible = interruptible ? true : false
@@ -37,8 +38,9 @@ module Ant
       @resolve_closure = Native.closure(Native::RESOLVE_SIGNATURE) { |_js, specifier, referrer, _data, result| invoke_resolve(specifier, referrer, result) }
       @load_closure = Native.closure(Native::LOAD_SIGNATURE) { |_js, key, _data, result| invoke_load(key, result) }
       @finalize_closure = Native.closure(Native::FINALIZE_SIGNATURE) { |id| invoke_finalize(id) }
+      @uncaught_closure = Native.closure(Native::UNCAUGHT_SIGNATURE) { |_js, promise, reason, _data| invoke_uncaught(promise, reason) }
 
-      @raw = create(bare, args)
+      @raw = create(bare, heap_limit, args)
       @undefined = Value.new(self, Native::UNDEFINED)
       @null = Value.new(self, Native::NULL)
       @true = Value.new(self, Native::FromBoolean.call(true))
@@ -75,6 +77,7 @@ module Ant
       @raw = nil
       @released.close
       @loader = nil
+      @uncaught = nil
       @global = nil
       @arguments = nil
       check_pending
@@ -207,6 +210,22 @@ module Ant
       end
     end
 
+    def uncaught_handler
+      @uncaught
+    end
+
+    def uncaught_handler=(handler)
+      handle = enter
+      raise ArgumentError, "an uncaught handler responds to call(promise, reason)" unless handler.nil? || handler.respond_to?(:call)
+
+      @uncaught = handler
+      if handler.nil?
+        Native::SetUncaughtHandler.call(handle, 0, 0)
+      else
+        Native::SetUncaughtHandler.call(handle, @uncaught_closure.to_i, 0)
+      end
+    end
+
     def wait(value)
       handle = enter
       awaited = convert(value, nil)
@@ -258,7 +277,10 @@ module Ant
     end
 
     def failed(value)
-      (Native::IsInterrupt.call(value.raw) ? Interrupted : JSError).new(value: value)
+      return JSError.new(value: value) unless Native::IsInterrupt.call(value.raw)
+
+      heap = Native::Get.call(@raw, value.raw, "code", 4, @scratch) && take.as_string == "ERR_HEAP_LIMIT_EXCEEDED"
+      (heap ? HeapLimitExceeded : Interrupted).new(value: value)
     end
 
     def describe(value)
@@ -292,7 +314,7 @@ module Ant
 
     private
 
-    def create(bare, args)
+    def create(bare, heap_limit, args)
       strings = args.map { |arg| Native.utf8(arg) }
       raise ArgumentError, "isolate arguments must not contain NUL bytes" if strings.any? { |arg| arg.include?("\0") }
 
@@ -307,7 +329,7 @@ module Ant
       @arguments = [cells, argv]
 
       flags = (bare ? Native::BARE : 0) | (@interruptible ? Native::INTERRUPTIBLE : 0)
-      options = [flags, cells.length, argv.to_i, 0, 0].pack(Native::OPTIONS_PACK)
+      options = [flags, cells.length, argv.to_i, 0, 0, heap_limit || 0].pack(Native::OPTIONS_PACK)
       created = Native::Create.call(options)
       return created unless created.null?
 
@@ -514,6 +536,18 @@ module Ant
         raise Error, "Cannot load '#{name}'" if loaded.nil?
 
         convert(loaded, nil)
+      end
+    end
+
+    def invoke_uncaught(promise, reason)
+      @depth += 1
+      begin
+        @uncaught&.call(promise == Native::UNDEFINED ? nil : wrap(promise), wrap(reason))
+      rescue Exception => error
+        @pending ||= error
+      ensure
+        @depth -= 1
+        return nil
       end
     end
 

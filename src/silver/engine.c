@@ -45,7 +45,6 @@
 #include "ops/unary.h"
 #include "ops/control.h"
 #include "ops/calls.h"
-#include "ops/returns.h"
 #include "ops/iteration.h"
 #include "ops/generators.h"
 #include "ops/using.h"
@@ -1777,8 +1776,9 @@ static ant_value_t sv_async_settle_direct(ant_t *js, ant_value_t result, uint8_t
   GC_ROOT_SCOPE(root_mark, js);
   GC_ROOT_PIN(js, result);
   
-  ant_value_t promise = js_mkpromise(js);
-  if (!is_err(promise)) js_resolve_promise(js, promise, result);
+  ant_value_t promise;
+  [[clang::noinline]] promise = js_mkpromise(js);
+  if (!is_err(promise)) [[clang::noinline]] js_resolve_promise(js, promise, result);
   
   return promise;
 }
@@ -2068,8 +2068,6 @@ ant_value_t sv_execute_frame(sv_vm_t *vm, sv_func_t *func, ant_value_t this, ant
   if (resuming) {
     bool yield_star_resume = ip && (
       *ip == OP_YIELD_STAR_NEXT       ||
-      *ip == OP_YIELD_STAR_THROW      ||
-      *ip == OP_YIELD_STAR_RETURN     ||
       *ip == OP_YIELD_STAR_ASYNC_CALL ||
       *ip == OP_YIELD_STAR_ASYNC_RESULT
     );

@@ -2,7 +2,7 @@
 
 #include "types.h"
 #include "gc/strings.h"
-#include "modules/regex_syntax.h"
+#include "regexp/regexp.h"
 #include <string.h>
 
 static constexpr int ANT_REGEXP_STATIC_OVECTOR_COUNT = 10;
@@ -36,8 +36,6 @@ ant_value_t reject_regexp_arg(ant_t *js, ant_value_t value, const char *method_n
 ant_value_t regexp_create_literal(ant_t *js, ant_value_t pattern, ant_value_t flags);
 ant_value_t regexp_split_limit(ant_t *js, ant_value_t limit, uint32_t *out);
 ant_value_t regexp_require_global(ant_t *js, ant_value_t value, const char *method_name);
-
-js_cstr_t js_to_pcre2_pattern_cstr(const char *src, size_t src_len, char *stack_buf, size_t stack_size, uint8_t flags);
 
 bool regexp_exec_truthy_try_fast(
   ant_t *js,
@@ -88,8 +86,8 @@ static inline bool regexp_flags_valid(const char *flags, size_t len) {
 static inline const char *regexp_literal_syntax_error(
   const char *pattern, size_t pattern_len, const char *flags, size_t flags_len
 ) {
-  bool unicode_sets = memchr(flags, 'v', flags_len) != NULL;
-  return regexp_syntax_error(pattern, pattern_len, unicode_sets || memchr(flags, 'u', flags_len), unicode_sets);
+  uint32_t mode = memchr(flags, 'v', flags_len) ? ANT_REGEXP_UNICODE_SETS : memchr(flags, 'u', flags_len) ? ANT_REGEXP_UNICODE : 0;
+  return Ant_RegExp_SyntaxError(pattern, pattern_len, mode);
 }
 
 static inline void regexp_note_property_write(ant_t *js, const char *name, size_t len) {

@@ -25,6 +25,7 @@ type config struct {
 	bare          bool
 	interruptible bool
 	args          []string
+	heapLimit     uint64
 }
 
 func Bare() Option {
@@ -37,6 +38,10 @@ func Interruptible() Option {
 
 func Args(args ...string) Option {
 	return func(c *config) { c.args = append([]string(nil), args...) }
+}
+
+func HeapLimit(bytes uint64) Option {
+	return func(c *config) { c.heapLimit = bytes }
 }
 
 type releaseQueue struct {
@@ -103,6 +108,7 @@ type Isolate struct {
 	queue         *releaseQueue
 	stop          *interrupter
 	loader        cgo.Handle
+	uncaught      cgo.Handle
 	argv          **C.char
 	argc          int
 	depth         int
@@ -142,6 +148,7 @@ func NewIsolate(options ...Option) (*Isolate, error) {
 	if cfg.interruptible {
 		raw.flags |= C.ANT_EMBED_INTERRUPTIBLE
 	}
+	raw.heap_limit = C.size_t(cfg.heapLimit)
 
 	if js.argc > 0 {
 		js.argv = (**C.char)(C.calloc(C.size_t(js.argc+1), C.size_t(unsafe.Sizeof((*C.char)(nil)))))
@@ -212,6 +219,10 @@ func (js *Isolate) Close() {
 	if js.loader != 0 {
 		js.loader.Delete()
 		js.loader = 0
+	}
+	if js.uncaught != 0 {
+		js.uncaught.Delete()
+		js.uncaught = 0
 	}
 	js.freeArgs()
 	runtime.UnlockOSThread()
@@ -405,6 +416,21 @@ func (js *Isolate) SetModuleLoader(loader ModuleLoader) {
 		js.loader = cgo.NewHandle(&loaderBinding{js: js, loader: loader})
 	}
 	C.ant_go_set_module_loader(js.ptr, C.uintptr_t(js.loader))
+
+	if previous != 0 {
+		previous.Delete()
+	}
+}
+
+func (js *Isolate) SetUncaughtHandler(handler UncaughtHandler) {
+	js.enter()
+	previous := js.uncaught
+	js.uncaught = 0
+
+	if handler != nil {
+		js.uncaught = cgo.NewHandle(&uncaughtBinding{js: js, handler: handler})
+	}
+	C.ant_go_set_uncaught_handler(js.ptr, C.uintptr_t(js.uncaught))
 
 	if previous != 0 {
 		previous.Delete()

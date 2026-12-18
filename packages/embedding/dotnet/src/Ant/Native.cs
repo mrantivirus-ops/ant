@@ -11,6 +11,7 @@ internal unsafe struct NativeOptions
     public byte** Argv;
     public void* StackBase;
     public nuint StackLimit;
+    public nuint HeapLimit;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -196,6 +197,10 @@ internal static unsafe partial class Native
         delegate* unmanaged[Cdecl]<nint, byte*, byte*, nint, ulong*, byte> resolve,
         delegate* unmanaged[Cdecl]<nint, byte*, nint, ulong*, byte> load,
         nint data);
+
+    [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void Ant_Embed_SetUncaughtHandler(
+        nint js, delegate* unmanaged[Cdecl]<nint, ulong, ulong, nint, void> handler, nint data);
 
     [LibraryImport(Library), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void Ant_Embed_ResolvePromise(nint js, ulong promise, ulong value);

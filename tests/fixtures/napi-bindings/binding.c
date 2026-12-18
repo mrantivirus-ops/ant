@@ -2,11 +2,15 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 typedef struct napi_env__ *napi_env;
 typedef struct napi_value__ *napi_value;
 typedef struct napi_callback_info__ *napi_callback_info;
 typedef struct napi_async_cleanup_hook_handle__ *napi_async_cleanup_hook_handle;
+typedef struct napi_async_work__ *napi_async_work;
+typedef struct napi_deferred__ *napi_deferred;
 typedef int napi_status;
 typedef struct { uint64_t lower; uint64_t upper; } napi_type_tag;
 typedef napi_value (*napi_callback)(napi_env, napi_callback_info);
@@ -35,6 +39,9 @@ extern napi_status napi_get_value_string_latin1(napi_env, napi_value, char *, si
 extern napi_status napi_get_value_string_utf8(napi_env, napi_value, char *, size_t, size_t *);
 extern napi_status napi_get_value_int32(napi_env, napi_value, int32_t *);
 extern napi_status napi_get_property_names(napi_env, napi_value, napi_value *);
+extern napi_status napi_get_named_property(napi_env, napi_value, const char *, napi_value *);
+extern napi_status napi_get_property(napi_env, napi_value, napi_value, napi_value *);
+extern napi_status napi_get_element(napi_env, napi_value, uint32_t, napi_value *);
 extern napi_status napi_has_element(napi_env, napi_value, uint32_t, bool *);
 extern napi_status napi_delete_property(napi_env, napi_value, napi_value, bool *);
 extern napi_status napi_create_external_buffer(napi_env, size_t, void *, napi_finalize, void *, napi_value *);
@@ -61,6 +68,7 @@ extern napi_status node_api_throw_syntax_error(napi_env, const char *, const cha
 extern napi_status napi_create_dataview(napi_env, size_t, napi_value, size_t, napi_value *);
 extern napi_status napi_get_dataview_info(napi_env, napi_value, size_t *, void **, napi_value *, size_t *);
 extern napi_status napi_detach_arraybuffer(napi_env, napi_value);
+extern napi_status napi_define_class(napi_env, const char *, size_t, napi_callback, void *, size_t, const void *, napi_value *);
 extern napi_status napi_is_detached_arraybuffer(napi_env, napi_value, bool *);
 extern napi_status node_api_create_buffer_from_arraybuffer(napi_env, napi_value, size_t, size_t, napi_value *);
 extern napi_status node_api_create_sharedarraybuffer(napi_env, size_t, void **, napi_value *);
@@ -70,6 +78,11 @@ extern napi_status node_api_get_module_file_name(napi_env, const char **);
 extern napi_status node_api_post_finalizer(napi_env, napi_finalize, void *, void *);
 extern napi_status napi_add_async_cleanup_hook(napi_env, napi_async_cleanup_hook, void *, napi_async_cleanup_hook_handle *);
 extern napi_status napi_remove_async_cleanup_hook(napi_async_cleanup_hook_handle);
+extern napi_status napi_create_async_work(napi_env, napi_value, napi_value, void (*)(napi_env, void *), void (*)(napi_env, napi_status, void *), void *, napi_async_work *);
+extern napi_status napi_queue_async_work(napi_env, napi_async_work);
+extern napi_status napi_delete_async_work(napi_env, napi_async_work);
+extern napi_status napi_create_promise(napi_env, napi_deferred *, napi_value *);
+extern napi_status napi_resolve_deferred(napi_env, napi_deferred, napi_value);
 
 #define AUTO_LENGTH SIZE_MAX
 
@@ -193,6 +206,19 @@ static napi_value property_names(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static napi_value read_primitive(napi_env env, napi_callback_info info) {
+  napi_value argv[2], slice, property, first, result;
+  args(env, info, argv, 2);
+  if (napi_get_named_property(env, argv[0], "slice", &slice) != 0 ||
+      napi_get_property(env, argv[0], argv[1], &property) != 0 ||
+      napi_get_element(env, argv[0], 0, &first) != 0 ||
+      napi_create_array(env, &result) != 0) return NULL;
+  napi_set_element(env, result, 0, slice);
+  napi_set_element(env, result, 1, property);
+  napi_set_element(env, result, 2, first);
+  return result;
+}
+
 static napi_value has_element(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   bool result = false;
@@ -211,7 +237,15 @@ static napi_value delete_property(napi_env env, napi_callback_info info) {
 
 static uint8_t external_buffer_bytes[4] = { 1, 2, 3, 4 };
 
-static void external_buffer_finalize(napi_env env, void *data, void *hint) {}
+static int external_buffer_finalized = 0;
+
+static void external_buffer_finalize(napi_env env, void *data, void *hint) {
+  external_buffer_finalized++;
+}
+
+static napi_value external_buffer_finalized_count(napi_env env, napi_callback_info info) {
+  return number(env, external_buffer_finalized);
+}
 
 static napi_value external_buffer(napi_env env, napi_callback_info info) {
   napi_value result = NULL;
@@ -447,6 +481,64 @@ static napi_value add_remove_async_cleanup(napi_env env, napi_callback_info info
   return boolean(env, napi_remove_async_cleanup_hook(handle) == 0);
 }
 
+static napi_value widget_construct(napi_env env, napi_callback_info info) {
+  napi_value self = NULL;
+  napi_get_cb_info(env, info, NULL, NULL, &self, NULL);
+  return self;
+}
+
+static napi_value widget_class(napi_env env, napi_callback_info info) {
+  napi_value result = NULL;
+  if (napi_define_class(env, "Widget", AUTO_LENGTH, widget_construct, NULL, 0, NULL, &result) != 0) return NULL;
+  return result;
+}
+
+typedef struct {
+  napi_async_work work;
+  napi_deferred deferred;
+  int runs;
+  int requeues;
+} async_data;
+
+static void async_execute(napi_env env, void *data) {
+  ((async_data *)data)->runs++;
+}
+
+static void async_complete(napi_env env, napi_status status, void *data) {
+  async_data *work = data;
+  if (status == 0 && work->requeues > 0) {
+    work->requeues--;
+    if (napi_queue_async_work(env, work->work) == 0) return;
+    status = 1;
+  }
+
+  napi_delete_async_work(env, work->work);
+  void *blocks[32];
+  for (size_t i = 0; i < 32; i++) {
+    blocks[i] = malloc((i + 1) * 16 + 8);
+    memset(blocks[i], 1, (i + 1) * 16 + 8);
+  }
+  napi_resolve_deferred(env, work->deferred, number(env, status == 0 ? work->runs : -1));
+  for (size_t i = 0; i < 32; i++) free(blocks[i]);
+  free(work);
+}
+
+static napi_value async_work(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1] = { NULL };
+  napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+
+  async_data *work = calloc(1, sizeof(*work));
+  if (argc > 0) napi_get_value_int32(env, argv[0], &work->requeues);
+
+  napi_value result = NULL, name = NULL;
+  napi_create_string_utf8(env, "async-work", AUTO_LENGTH, &name);
+  napi_create_promise(env, &work->deferred, &result);
+  napi_create_async_work(env, NULL, name, async_execute, async_complete, work, &work->work);
+  napi_queue_async_work(env, work->work);
+  return result;
+}
+
 __attribute__((visibility("default")))
 napi_value napi_register_module_v1(napi_env env, napi_value exports) {
   static const struct { const char *name; napi_callback cb; } methods[] = {
@@ -462,10 +554,12 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     { "readUtf8", read_utf8 },
     { "toInt32", to_int32 },
     { "propertyNames", property_names },
+    { "readPrimitive", read_primitive },
     { "hasElement", has_element },
     { "deleteProperty", delete_property },
     { "externalBuffer", external_buffer },
     { "externalBufferByte", external_buffer_byte },
+    { "externalBufferFinalized", external_buffer_finalized_count },
     { "escape", escape },
     { "tag", tag },
     { "checkTag", check_tag },
@@ -488,10 +582,12 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     { "externalSharedBuffer", external_shared_buffer },
     { "isShared", is_shared },
     { "moduleFileName", module_file_name },
+    { "widgetClass", widget_class },
     { "postFinalizer", post_finalizer },
     { "posted", posted },
     { "installAsyncCleanup", install_async_cleanup },
     { "addRemoveAsyncCleanup", add_remove_async_cleanup },
+    { "asyncWork", async_work },
   };
 
   for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {

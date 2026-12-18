@@ -6,6 +6,7 @@
 #include "interrupt.h"
 
 #include "gc/objects.h"
+#include "gc/object_arenas.h"
 #include "gc/verify.h"
 #include "gc/bigints.h"
 #include "gc/strings.h"
@@ -449,6 +450,74 @@ void gc_pressure(ant_t *js) {
   gc_safepoint(js);
 }
 
+static size_t gc_heap_limit_used(ant_t *js) {
+  return ant_object_live_bytes(js) + js->alloc_bytes.arrays
+    + js->gc.pool_last_live + js->gc.pool_alloc + js->buffers.bytes;
+}
+
+static void gc_heap_limit_exceeded(ant_t *js) {
+  if (!js->interrupts_armed) {
+    fprintf(
+      stderr, "\nFATAL ERROR: Reached heap limit of %zu MiB - JavaScript heap out of memory\n",
+      js->gc.heap_limit >> 20
+    );
+    exit(134);
+  }
+
+  js->gc.heap_limit_hit = true;
+  js->terminating = true;
+  atomic_store_explicit(&js->interrupt_pending, 1, memory_order_relaxed);
+}
+
+static bool gc_heap_limit_check(ant_t *js) {
+  if (js->terminating || js->gc_running) return false;
+
+  size_t limit = js->gc.heap_limit;
+  if (gc_heap_limit_used(js) < limit) return false;
+
+  gc_lazy_sweep_finish(js);
+  if (gc_heap_limit_used(js) < limit) return false;
+
+  js->gc.tick = 0;
+  js->minor_gc_count = 0;
+  gc_run_complete(js);
+
+  size_t used = gc_heap_limit_used(js);
+  bool tight = used >= limit - limit / GC_HEAP_LIMIT_SLACK_DIVISOR;
+
+  if (!tight) js->gc.heap_limit_strikes = 0;
+  if (used >= limit || (tight && ++js->gc.heap_limit_strikes >= GC_HEAP_LIMIT_STRIKES)) {
+    js->gc.heap_limit_strikes = 0;
+    gc_heap_limit_exceeded(js);
+  }
+
+  return true;
+}
+
+static void gc_heap_limit_clamp(ant_t *js) {
+  size_t used = gc_heap_limit_used(js);
+  size_t room = used < js->gc.heap_limit ? js->gc.heap_limit - used : 0;
+
+  size_t objects = js->obj_arena.live_count + room / ANT_OBJECT_SIZE;
+  size_t arrays = js->alloc_bytes.arrays + room;
+
+  size_t pool = js->gc.pool_alloc + room;
+  if (room > js->gc.heap_limit / GC_HEAP_LIMIT_SLACK_DIVISOR) js->gc.heap_limit_strikes = 0;
+
+  if (objects < js->gc.alloc_limit) js->gc.alloc_limit = objects;
+  if (arrays < js->gc.array_limit) js->gc.array_limit = arrays;
+  if (pool < js->gc.pool_limit) js->gc.pool_limit = pool;
+}
+
+void gc_heap_limit_poll(ant_t *js) {
+  gc_heap_limit_check(js);
+}
+
+void gc_set_heap_limit(ant_t *js, size_t bytes) {
+  js->gc.heap_limit = bytes;
+  gc_refresh_alloc_limit(js);
+}
+
 static size_t gc_young_count(ant_t *js) {
   size_t live = js->obj_arena.live_count;
   return live > js->old_live_count ? live - js->old_live_count : 0;
@@ -484,6 +553,8 @@ static void gc_decide_skipping_minors(ant_t *js) {
 }
 
 static void gc_decide(ant_t *js) {
+  if (__builtin_expect(js->gc.heap_limit != 0, 0) && gc_heap_limit_check(js)) return;
+
   size_t live = js->obj_arena.live_count;
   size_t young_count = live > js->old_live_count ? live - js->old_live_count : 0;
   
@@ -590,6 +661,8 @@ void gc_refresh_alloc_limit(ant_t *js) {
     if (js->gc.skip_probe && js->old_live_count + GC_SKIP_PROBE_NURSERY < major)
       js->gc.alloc_limit = js->old_live_count + GC_SKIP_PROBE_NURSERY;
   }
+
+  if (__builtin_expect(js->gc.heap_limit != 0, 0)) gc_heap_limit_clamp(js);
 }
 
 void gc_array_limits_init(ant_t *js) {

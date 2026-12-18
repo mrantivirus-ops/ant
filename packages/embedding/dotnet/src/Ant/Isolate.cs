@@ -16,6 +16,7 @@ public sealed unsafe class Isolate : IDisposable
     private int _depth;
     private GCHandle _self;
     private IModuleLoader? _loader;
+    private Action<Value?, Value>? _uncaught;
 
     public Isolate() : this(new IsolateOptions())
     {
@@ -32,6 +33,9 @@ public sealed unsafe class Isolate : IDisposable
             if (argument is null || argument.Contains('\0'))
                 throw new ArgumentException("Isolate arguments must be strings without NUL characters.", nameof(options));
         }
+
+        if (options.HeapLimit < 0)
+            throw new ArgumentException("An isolate heap limit must not be negative.", nameof(options));
 
         try
         {
@@ -50,6 +54,7 @@ public sealed unsafe class Isolate : IDisposable
                 Flags = (options.Bare ? Native.Bare : 0) | (options.Interruptible ? Native.Interruptible : 0),
                 Argc = _argc,
                 Argv = _argv,
+                HeapLimit = checked((nuint)options.HeapLimit),
             };
 
             _raw = Native.Ant_Embed_Create(&native);
@@ -283,6 +288,21 @@ public sealed unsafe class Isolate : IDisposable
         Native.Ant_Embed_SetModuleLoader(js, &Host.Resolve, &Host.Load, GCHandle.ToIntPtr(_self));
     }
 
+    public void SetUncaughtHandler(Action<Value?, Value>? handler)
+    {
+        nint js = Enter();
+        _uncaught = handler;
+
+        if (handler is null)
+        {
+            Native.Ant_Embed_SetUncaughtHandler(js, null, 0);
+            return;
+        }
+
+        if (!_self.IsAllocated) _self = GCHandle.Alloc(this);
+        Native.Ant_Embed_SetUncaughtHandler(js, &Host.Uncaught, GCHandle.ToIntPtr(_self));
+    }
+
     public Value Wait(Value value)
     {
         nint js = Enter();
@@ -326,6 +346,7 @@ public sealed unsafe class Isolate : IDisposable
 
         _released.Clear();
         _loader = null;
+        _uncaught = null;
         if (_self.IsAllocated) _self.Free();
         FreeArguments();
     }
@@ -379,6 +400,17 @@ public sealed unsafe class Isolate : IDisposable
         bool interrupt = Native.Ant_Embed_IsInterrupt(Raw(value)) != 0;
         GC.KeepAlive(value);
         return interrupt;
+    }
+
+    internal bool IsHeapLimit(Value value)
+    {
+        nint js = Enter();
+        ulong code = 0;
+        byte ok;
+
+        fixed (byte* key = "code"u8) ok = Native.Ant_Embed_Get(js, Raw(value), key, 4, &code);
+        GC.KeepAlive(value);
+        return ok != 0 && ReadString(js, code) == "ERR_HEAP_LIMIT_EXCEEDED";
     }
 
     internal string Describe(Value value)
@@ -474,6 +506,25 @@ public sealed unsafe class Isolate : IDisposable
         {
             *result = Throwable(error);
             return 0;
+        }
+        finally
+        {
+            _depth--;
+        }
+    }
+
+    internal void ReportUncaught(ulong promise, ulong reason)
+    {
+        _depth++;
+
+        try
+        {
+            bool rejection = Native.Ant_Embed_TypeOf(promise) != (int)JsType.Undefined;
+            _uncaught?.Invoke(rejection ? Wrap(promise) : null, Wrap(reason));
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Ant uncaught handler threw: {error}");
         }
         finally
         {

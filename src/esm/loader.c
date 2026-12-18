@@ -40,7 +40,7 @@
 #include <libgen.h>
 #include <unistd.h>
 #endif
-#include <uthash.h>
+#include "uthash_keyed.h"
 #include <yyjson.h>
 
 typedef struct {
@@ -1996,7 +1996,7 @@ static void esm_set_evaluation_promise(ant_t *js, ant_value_t ns, ant_value_t pr
   ant_esm_state_t *state = esm_state(js);
   if (state) state->evaluation_count++;
   js_set_slot_wb(js, ns, SLOT_MODULE_EVALUATION, promise);
-  js_mark_promise_rejection_handled_chain(js, promise);
+  js_mark_promise_handled(js, promise);
 }
 
 static ant_value_t esm_record_evaluation_failure(ant_t *js, ant_value_t ns, ant_value_t error) {
@@ -2866,10 +2866,6 @@ static ant_value_t esm_import_cstr_attrs(
   esm_target_free(&target);
 
   return ns;
-}
-
-ant_value_t js_esm_import_sync_cstr_from(ant_t *js, const char *specifier, size_t spec_len, const char *base_path) {
-  return esm_import_cstr_attrs(js, specifier, spec_len, base_path, Ant_Value_Undefined, 0);
 }
 
 static ant_value_t esm_coded_error(ant_t *js, const char *code, const char *message) {

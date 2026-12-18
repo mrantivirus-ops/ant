@@ -562,6 +562,39 @@ public final class EmbedTest {
     }
   }
 
+  private static void uncaughtHandler() {
+    try (Isolate js = Isolate.create()) {
+      List<Value> promises = new ArrayList<>();
+      List<String> messages = new ArrayList<>();
+
+      js.setUncaughtHandler((isolate, promise, reason) -> {
+        promises.add(promise);
+        messages.add(reason.get("message").asString());
+        Check.number(21, isolate.eval("20 + 1").asNumber());
+      });
+
+      js.eval("Promise.reject(new Error('oopsie')); 0");
+      js.runLoop();
+      Check.equal(List.of("oopsie"), messages);
+      Check.that(promises.get(0) != null && promises.get(0).isPromise(), "an unhandled rejection passes its promise");
+
+      js.eval("Promise.reject(new Error('caught')).catch(() => {}); 0");
+      js.runLoop();
+      Check.equal(1, messages.size());
+
+      js.eval("setTimeout(() => { throw new Error('later') }, 0); 0");
+      js.runLoop();
+      Check.equal(List.of("oopsie", "later"), messages);
+      Check.equal(null, promises.get(1));
+
+      js.setUncaughtHandler(null);
+      js.eval("Promise.reject(new Error('expected on stderr')); 0");
+      js.runLoop();
+      Check.equal(2, messages.size());
+      Check.number(8, js.eval("4 + 4").asNumber());
+    }
+  }
+
   private record Tracked(String label) {}
 
   private static void externals() {
@@ -896,6 +929,35 @@ public final class EmbedTest {
     }
   }
 
+  private static void heapLimit() {
+    try (Isolate js = Isolate.create(new Isolate.Options().heapLimit(64L << 20))) {
+      JsException error = Check.thrown(
+        JsException.class,
+        () -> js.eval("(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()")
+      );
+      Check.that(error.isInterrupt(), "a heap limit stop is an interrupt: " + error);
+      Check.that(error.isHeapLimitExceeded(), "a heap limit stop reports itself: " + error);
+      Check.equal("ERR_HEAP_LIMIT_EXCEEDED", error.value().get("code").asString());
+      Check.number(2, js.eval("1 + 1").asNumber());
+
+      JsException caught = Check.thrown(JsException.class, () -> js.eval(
+        "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()"
+      ));
+      Check.that(caught.isHeapLimitExceeded(), "try/catch cannot swallow a heap limit stop: " + caught);
+      Check.that(js.eval("globalThis.caught").isUndefined(), "the script caught the heap limit stop");
+      Check.number(2, js.eval("1 + 1").asNumber());
+    }
+
+    try (Isolate js = interruptible()) {
+      js.interrupt();
+      JsException error = Check.thrown(JsException.class, () -> js.eval("for (;;) {}"));
+      Check.that(error.isInterrupt() && !error.isHeapLimitExceeded(), "a plain interrupt is not a heap limit stop");
+      Check.that(!JsException.typeError("host").isHeapLimitExceeded(), "a host error is not a heap limit stop");
+    }
+
+    Check.thrown(IllegalArgumentException.class, () -> new Isolate.Options().heapLimit(-1));
+  }
+
   private static void evalWithTimeout() {
     try (Isolate js = interruptible()) {
       long started = System.nanoTime();
@@ -991,6 +1053,7 @@ public final class EmbedTest {
     TESTS.put("promises and event loop", EmbedTest::promisesAndEventLoop);
     TESTS.put("modules", EmbedTest::modules);
     TESTS.put("bare isolate with loader", EmbedTest::bareIsolateWithLoader);
+    TESTS.put("uncaught handler", EmbedTest::uncaughtHandler);
     TESTS.put("externals", EmbedTest::externals);
     TESTS.put("values do not cross isolates", EmbedTest::valuesDoNotCrossIsolates);
     TESTS.put("thread rules", EmbedTest::threadRules);
@@ -1002,6 +1065,7 @@ public final class EmbedTest {
     TESTS.put("pending interrupts", EmbedTest::pendingInterrupts);
     TESTS.put("interrupt needs an interruptible isolate", EmbedTest::interruptNeedsAnInterruptibleIsolate);
     TESTS.put("interrupt after close does nothing", EmbedTest::interruptAfterCloseDoesNothing);
+    TESTS.put("heap limit", EmbedTest::heapLimit);
     TESTS.put("eval with a timeout", EmbedTest::evalWithTimeout);
     TESTS.put("host functions cannot swallow an interrupt", EmbedTest::hostFunctionsCannotSwallowAnInterrupt);
   }

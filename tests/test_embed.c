@@ -9,6 +9,7 @@
 #ifndef _WIN32
 #include <pthread.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -611,6 +612,12 @@ static void TestStackBase(void) {
 }
 
 #ifndef _WIN32
+static uint64_t NowMs(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
 static void *InterruptLater(void *arg) {
   usleep(30000);
   Ant_Embed_Interrupt(arg);
@@ -657,6 +664,13 @@ static void TestInterrupt(void) {
   assert(inner);
   assert(Ant_Embed_TypeOf(Eval(js, "globalThis.afterSpin")) == ANT_EMBED_TYPE_UNDEFINED);
 
+  Eval(js, "globalThis.cell = new Int32Array(new SharedArrayBuffer(4))");
+  uint64_t started = NowMs();
+  assert(EvalInterrupted(js, "Atomics.wait(cell, 0, 0, 5000)"));
+  assert(NowMs() - started < 2500);
+  assert(EvalInterrupted(js, "Atomics.wait(cell, 0, 0)"));
+  assert(StringIs(js, Eval(js, "Atomics.wait(cell, 0, 0, 1)"), "timed-out"));
+
   Eval(js, "Promise.resolve().then(() => { for (;;) {} }); 0");
   pthread_t watchdog;
   assert(pthread_create(&watchdog, NULL, InterruptLater, js) == 0);
@@ -678,6 +692,123 @@ static void TestInterrupt(void) {
   assert(js);
   Ant_Embed_Interrupt(js);
   assert(Ant_Embed_AsNumber(Eval(js, "let n = 0; for (let i = 0; i < 10; i++) n += i; n")) == 45);
+  Ant_Embed_Destroy(js);
+}
+
+typedef struct {
+  int calls;
+  bool promise;
+  char message[32];
+} uncaught_log_t;
+
+static void RecordUncaught(ant_t *js, ant_value_t promise, ant_value_t reason, void *data) {
+  uncaught_log_t *log = data;
+  size_t len = 0;
+  const char *message = Ant_Embed_StringData(js, Get(js, reason, "message"), &len);
+
+  log->calls++;
+  log->promise = Ant_Embed_IsPromise(promise);
+  snprintf(log->message, sizeof(log->message), "%.*s", (int)len, message ? message : "");
+  assert(Ant_Embed_AsNumber(Eval(js, "20 + 1")) == 21);
+}
+
+static void TestUncaughtIn(ant_t *js, bool timers) {
+  uncaught_log_t log = {0};
+  Ant_Embed_SetUncaughtHandler(js, RecordUncaught, &log);
+
+  Eval(js, "Promise.reject(new Error('oopsie')); 0");
+  Ant_Embed_RunLoop(js);
+  assert(log.calls == 1 && log.promise && strcmp(log.message, "oopsie") == 0);
+
+  Eval(js, "Promise.reject(new Error('caught')).catch(() => {}); 0");
+  Ant_Embed_RunLoop(js);
+  assert(log.calls == 1);
+
+  if (timers) {
+    Eval(js, "setTimeout(() => { throw new Error('later') }, 0); 0");
+    Ant_Embed_RunLoop(js);
+    assert(log.calls == 2 && !log.promise && strcmp(log.message, "later") == 0);
+  }
+
+  Ant_Embed_SetUncaughtHandler(js, NULL, NULL);
+  Eval(js, "Promise.reject(new Error('expected on stderr')); 0");
+  Ant_Embed_RunLoop(js);
+
+  assert(log.calls == (timers ? 2 : 1));
+  assert(Ant_Embed_AsNumber(Eval(js, "4 + 4")) == 8);
+}
+
+static void TestUncaught(void) {
+  ant_embed_options_t bare = { .flags = ANT_EMBED_BARE };
+  ant_t *js = Ant_Embed_Create(&bare);
+  assert(js);
+  TestUncaughtIn(js, false);
+  Ant_Embed_Destroy(js);
+
+  js = Ant_Embed_Create(NULL);
+  assert(js);
+  TestUncaughtIn(js, true);
+  Ant_Embed_Destroy(js);
+}
+
+static bool EvalHitsHeapLimit(ant_t *js, const char *source) {
+  ant_value_t out = Ant_Embed_Undefined();
+  if (Ant_Embed_Eval(js, source, strlen(source), &out)) return false;
+  return Ant_Embed_IsInterrupt(out) && StringIs(js, Get(js, out, "code"), "ERR_HEAP_LIMIT_EXCEEDED");
+}
+
+static void TestHeapLimitIn(ant_t *js, bool buffers) {
+  assert(Ant_Embed_AsNumber(Eval(js, "let n = 0; for (let i = 0; i < 2000000; i++) n += [i, { i }].length; n")) == 4000000);
+
+  assert(EvalHitsHeapLimit(js, "(() => { const keep = []; for (;;) keep.push(new Array(1024).fill(0)) })()"));
+  assert(Ant_Embed_AsNumber(Eval(js, "1 + 1")) == 2);
+
+  assert(EvalHitsHeapLimit(js, "(() => { const keep = []; for (;;) keep.push({ a: keep.length, b: {} }) })()"));
+  assert(EvalHitsHeapLimit(js, "(() => { const keep = []; for (;;) keep.push('x'.repeat(65536) + keep.length) })()"));
+  if (buffers) assert(EvalHitsHeapLimit(js, "(() => { const keep = []; for (;;) keep.push(new Uint8Array(1 << 20)) })()"));
+
+  assert(EvalHitsHeapLimit(js,
+    "(() => { const keep = []; try { for (;;) keep.push([keep.length]) } catch { globalThis.caught = true } })()"));
+  assert(Ant_Embed_TypeOf(Eval(js, "globalThis.caught")) == ANT_EMBED_TYPE_UNDEFINED);
+
+  ant_value_t out = Ant_Embed_Undefined();
+  Ant_Embed_Interrupt(js);
+  assert(!Ant_Embed_Eval(js, "for (;;) {}", 11, &out) && Ant_Embed_IsInterrupt(out));
+  assert(StringIs(js, Get(js, out, "code"), "ERR_SCRIPT_EXECUTION_INTERRUPTED"));
+  assert(Ant_Embed_AsNumber(Eval(js, "2 + 3")) == 5);
+}
+
+static void TestHeapLimitThrash(void) {
+  ant_embed_options_t options = { .flags = ANT_EMBED_BARE, .heap_limit = (size_t)256 << 20 };
+  ant_t *js = Ant_Embed_Create(&options);
+  assert(js);
+
+  assert(EvalHitsHeapLimit(js,
+    "(() => { const keep = []; globalThis.held = 0;"
+    "  for (;;) {"
+    "    keep.push(new Array(131072).fill(0)); globalThis.held = keep.length;"
+    "    if (keep.length < 232) continue;"
+    "    for (let i = 0; i < 500000; i++) globalThis.junk = [i];"
+    "  } })()"));
+
+  double held = Ant_Embed_AsNumber(Eval(js, "held"));
+  assert(held >= 232 && held <= 253);
+  assert(Ant_Embed_AsNumber(Eval(js, "1 + 1")) == 2);
+
+  Ant_Embed_Destroy(js);
+}
+
+static void TestHeapLimit(void) {
+  ant_embed_options_t options = { .heap_limit = (size_t)64 << 20 };
+  ant_t *js = Ant_Embed_Create(&options);
+  assert(js);
+  TestHeapLimitIn(js, true);
+  Ant_Embed_Destroy(js);
+
+  options.flags = ANT_EMBED_BARE;
+  js = Ant_Embed_Create(&options);
+  assert(js);
+  TestHeapLimitIn(js, false);
   Ant_Embed_Destroy(js);
 }
 
@@ -733,6 +864,9 @@ int main(void) {
 
 #ifndef _WIN32
   TestInterrupt();
+  TestUncaught();
+  TestHeapLimit();
+  TestHeapLimitThrash();
   TestForeignStack();
 #endif
 

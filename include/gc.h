@@ -6,6 +6,8 @@
 
 static constexpr size_t GC_MAJOR_MIN_PROMOTIONS = 4;
 static constexpr size_t GC_MIN_TICK = 1024;
+static constexpr size_t GC_HEAP_LIMIT_SLACK_DIVISOR = 32;
+static constexpr uint8_t GC_HEAP_LIMIT_STRIKES = 4;
 
 static constexpr uint32_t GC_MAJOR_EVERY_N_MINOR   = 8;
 static constexpr uint32_t GC_MAJOR_TIME_SHARE_LOW  = 41;
@@ -41,6 +43,8 @@ bool gc_safepoint(ant_t *js);
 void gc_refresh_alloc_limit(ant_t *js);
 void gc_array_grew(ant_t *js);
 void gc_array_limits_init(ant_t *js);
+void gc_set_heap_limit(ant_t *js, size_t bytes);
+void gc_heap_limit_poll(ant_t *js);
 void gc_alloc_check(ant_t *js);
 void gc_pressure(ant_t *js);
 bool gc_alloc_due(ant_t *js);

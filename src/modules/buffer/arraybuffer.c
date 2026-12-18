@@ -1,6 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
-#include <uthash.h>
+#include "uthash_keyed.h"
 
 #include "ant.h"
 #include "gc.h"
@@ -253,14 +253,19 @@ void free_array_buffer_data(ant_t *js, ArrayBufferData *data) {
 void buffer_detach(ant_t *js, ArrayBufferData *data) {
   ArrayBufferData *owner = data->owner;
   if (data->storage != ARRAY_BUFFER_STORAGE_INLINE) data->capacity = 0;
-  if (owner) data->storage = ARRAY_BUFFER_STORAGE_INLINE;
   
-  data->owner = NULL;
   data->data = NULL;
   data->length = 0;
   data->is_detached = 1;
   data->views_slow = 1;
+  if (!owner) return;
+
+  data->owner = NULL;
+  data->storage = ARRAY_BUFFER_STORAGE_INLINE;
+
+  bool pinned = owner->storage == ARRAY_BUFFER_STORAGE_EXTERNAL;
   free_array_buffer_data(js, owner);
+  if (pinned && js->buffers.external_released) js->buffers.external_released(js);
 }
 
 bool buffer_can_transfer(const ArrayBufferData *data) {
@@ -284,6 +289,20 @@ void buffer_transfer_storage(ant_t *js, ArrayBufferData *from, ArrayBufferData *
 ArrayBufferData *buffer_storage_holder_new(void) {
   ArrayBufferData *data = calloc(1, sizeof(*data));
   if (data) data->ref_count = 1;
+  return data;
+}
+
+ArrayBufferData *Ant_Buffer_BorrowStorage(ArrayBufferData *owner) {
+  ArrayBufferData *data = calloc(1, sizeof(*data));
+  if (!data) return NULL;
+
+  owner->ref_count++;
+  data->owner = owner;
+  data->data = owner->data;
+  data->length = owner->length;
+  data->capacity = owner->capacity;
+  data->storage = ARRAY_BUFFER_STORAGE_BORROWED;
+
   return data;
 }
 
@@ -607,7 +626,7 @@ static ant_value_t js_sharedarraybuffer_constructor(ant_params_t) {
     : js_mkerr(js, "Failed to allocate SharedArrayBuffer");
   
   ant_value_t obj = Ant_Object_CreateBare(js);
-  ant_value_t proto = js->builtins.sharedarraybuffer_proto;
+  ant_value_t proto = js_instance_proto_from_new_target(js, js->builtins.sharedarraybuffer_proto, call_new_target);
 
   if (is_special_object(proto)) js_set_proto_init(obj, proto);
   js_set_native(obj, data, BUFFER_ARRAYBUFFER_NATIVE_TAG);

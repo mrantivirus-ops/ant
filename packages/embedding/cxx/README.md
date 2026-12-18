@@ -90,6 +90,14 @@ int main() {
   `set_module_loader(resolve, load)` then decides what an import can reach. `resolve` returns a string key,
   an exports object, or an undefined value (`return {};`) for "not found"; `load` returns a source string or
   an exports object.
+- An isolate never exits the process on an uncaught error: by default it is printed to stderr and the isolate
+  keeps running. `set_uncaught_handler([](std::optional<ant::Value> promise, ant::Value reason) { ... })`
+  routes it to the host instead. `promise` holds the rejected promise for an unhandled rejection and is
+  `std::nullopt` for an exception thrown from a callback such as a timer; `reason` is the rejection or thrown
+  value. The handler runs on the isolate's thread while the loop or microtasks run and may call back into the
+  isolate; an exception it throws is caught and discarded. JavaScript handlers
+  (`process.on('unhandledRejection')`, `onunhandledrejection`) take precedence when present.
+  `clear_uncaught_handler()` removes it.
 
 ## Stopping a script
 
@@ -129,6 +137,30 @@ isolate.eval("1 + 1");
 - Only JavaScript is interrupted. A script blocked inside a host function keeps waiting until that function
   returns.
 - On an isolate created without the option, `interrupt()` has no effect.
+
+## Heap limit
+
+`Options::heap_limit` caps the isolate's live heap in bytes: objects, arrays, strings and array buffer
+contents. `0`, the default, means no limit, and the option does not need `interruptible`.
+
+```cpp
+ant::Options options;
+options.heap_limit = std::size_t{64} << 20;
+ant::Isolate isolate(options);
+
+try {
+  isolate.eval("const keep = []; for (;;) keep.push(new Array(1024).fill(0))");
+} catch (const ant::Exception &error) {
+  if (!error.is_heap_limit()) throw;
+}
+
+isolate.eval("1 + 1");
+```
+
+- A script that is still over the limit after a full collection unwinds like an interrupt: `try`/`catch`
+  cannot swallow it and the outermost call throws an `ant::Exception` whose `is_interrupt()` and
+  `is_heap_limit()` are both true (`Value::is_heap_limit()` does the same for a value). The thrown error's
+  `code` is `ERR_HEAP_LIMIT_EXCEEDED`; after that the isolate is usable again.
 
 ## Rules
 

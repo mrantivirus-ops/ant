@@ -92,16 +92,17 @@ theme_h = custom_target('theme_h',
 )
 
 unicode_data_h = custom_target('unicode_data_h',
+  input: ucd_derived_core_properties,
   output: 'unicode_data.h',
-  command: [node, files('meson/unicode_tables.mjs'), utf8proc_srcdir, '@OUTPUT@'],
+  command: [node, files('meson/unicode_tables.mjs'), utf8proc_srcdir, '@INPUT@', '@OUTPUT@'],
   depend_files: files('meson/unicode_tables.mjs'),
 )
 
-unicode_id_h = custom_target('unicode_id_h',
+unicode_regexp_h = custom_target('unicode_regexp_h',
   input: ucd_derived_core_properties,
-  output: 'unicode_id.h',
-  command: [node, files('meson/unicode_id.mjs'), '@INPUT@', '@OUTPUT@'],
-  depend_files: files('meson/unicode_id.mjs'),
+  output: 'regexp_unicode.h',
+  command: [node, files('meson/unicode_regexp.mjs'), ucd_root, '@OUTPUT@'],
+  depend_files: files('meson/unicode_regexp.mjs'),
 )
 
 if is_wasi
@@ -165,7 +166,7 @@ libant = static_library(
     silver_macros_h,
     theme_h,
     unicode_data_h,
-    unicode_id_h,
+    unicode_regexp_h,
   ],
   install: true,
   include_directories: [include, sandbox_backend_include] + rust_sandbox_include,
@@ -286,7 +287,7 @@ if not runtime_binary.disabled()
       silver_macros_h,
       theme_h,
       unicode_data_h,
-      unicode_id_h,
+      unicode_regexp_h,
     ],
     include_directories: [include],
     c_args: runtime_c_args,
@@ -401,6 +402,31 @@ if embed_archiver.found() and embed_nm.found()
     build_always_stale: true,
     build_by_default: false,
   )
+
+  if cpp.get_argument_syntax() != 'msvc'
+    embed_prebuilt_args = []
+    foreach arg : cpp.cmd_array()
+      embed_prebuilt_args += ['--cxx', arg]
+    endforeach
+    if embed_objcopy.found()
+      embed_prebuilt_args += ['--objcopy', embed_objcopy.full_path()]
+    endif
+
+    custom_target('embed_prebuilt',
+      output: 'libant-prebuilt',
+      command: [
+        node, files('meson/embed.mjs'), 'prelink',
+        '--build-root', meson.project_build_root(),
+        '--dist', embed_dist,
+        '--exe', ant_exe,
+        '--nm', embed_nm,
+        '--archiver', embed_archiver,
+        '--archiver-style', embed_archiver_style,
+        '--out', '@OUTPUT@',
+      ] + embed_prebuilt_args,
+      build_by_default: false,
+    )
+  endif
 
   embed_example_args = []
   foreach arg : cc.cmd_array()

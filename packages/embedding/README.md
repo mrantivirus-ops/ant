@@ -6,7 +6,7 @@ prebuilt archive.
 
 | Directory | Language        | Entry point                                    | Links   |
 | --------- | --------------- | ---------------------------------------------- | ------- |
-| `rust/`   | Rust            | `ant-sys` and `ant` crates                     | static  |
+| `rust/`   | Rust            | `rusty_ant_sys` and `rusty_ant` crates         | static  |
 | `zig/`    | Zig 0.17        | `ant` module via `build.zig`                   | static  |
 | `cxx/`    | C++20           | header-only `ant.hpp`, CMake target `ant::cxx` | static  |
 | `go/`     | Go 1.24+        | cgo package `ant`                              | static  |
@@ -55,6 +55,16 @@ C++, Go, Swift) next to the C one when its toolchain is installed.
   running script unwinds past every `try`, the outermost call fails with an
   interrupt error, and the isolate stays usable. This is the one call that is
   safe off the isolate's thread.
+- An uncaught error never exits the host process. A host can register one
+  handler per isolate that receives the rejected promise and its reason, or
+  no promise and the thrown value for an error outside a promise. Handlers
+  registered in JavaScript run first; with neither, the error is printed to
+  standard error and the isolate carries on.
+- An isolate created with a heap limit stops when its live heap exceeds that
+  many bytes. The running script unwinds like an interrupt, the outermost call
+  fails with an error whose `code` is `ERR_HEAP_LIMIT_EXCEEDED`, and the
+  isolate stays usable. The limit counts objects, arrays, strings and array
+  buffer contents, not code or memory the host allocates.
 - A bare isolate has no module loader of its own; the host decides what every
   import resolves to.
 

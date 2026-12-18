@@ -12,6 +12,7 @@ This guide keeps validation proportional to the change while still protecting ru
 - Fresh setup and build: `maid setup && maid build`
 - Run one runtime test: `./build/ant tests/test_<name>.cjs`
 - Run the spec suite: `./build/ant examples/spec/run.js --all`
+- Run test262: `tools/test262/run.sh build/ant results.json`
 - Validate repo knowledge docs: `ant run knowledge`
 - Validate changed-file boundaries: `ant run structure`
 - Ask the harness what to run for the current diff: `ant run validate_changes`
@@ -108,6 +109,26 @@ This guide keeps validation proportional to the change while still protecting ru
   change does not need networked coverage.
 - If the right validation is expensive or unavailable, say so in the change
   description.
+
+## test262
+
+`tools/test262/run.sh <ant-binary> <results.json>` runs the full test262 suite.
+It fetches a pinned test262 revision and a pinned copy of the
+`ivankra/javascript-zoo` runner into `.cache/test262/`, applies
+`tools/test262/harness.patch`, and installs `tools/test262/prelude.js` as Ant's
+`$262` host object. Arguments after the output path are passed to the runner,
+so `tools/test262/run.sh build/ant out.json test/built-ins/RegExp` runs one
+directory. A full run takes several minutes and needs network access the first
+time.
+
+`./build/ant tools/test262/compare.mjs <results.json> [previous.json]` prints
+the pass rates and, when a previous results file is given, lists the tests
+that passed there and fail now.
+
+The `test262` workflow runs the suite weekly and on demand against a Linux
+arm64 build, uploads the results file, and writes that comparison against the
+previous run's uploaded results to the job summary. It reports; it does not
+fail the run on a newly failing test.
 
 ## Verifying operand-stack depth
 

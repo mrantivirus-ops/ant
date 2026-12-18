@@ -15,6 +15,7 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
       char **argv;
       void *stack_base;
       size_t stack_limit;
+      size_t heap_limit;
     } ant_embed_options_t;
 
     typedef enum ant_embed_type {
@@ -56,6 +57,7 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
     typedef bool (*ant_embed_resolve_fn)(ant_t *js, const char *specifier, const char *referrer, void *data, ant_value_t *result);
     typedef bool (*ant_embed_load_fn)(ant_t *js, const char *key, void *data, ant_value_t *result);
     typedef void (*ant_embed_finalize_fn)(void *data);
+    typedef void (*ant_embed_uncaught_fn)(ant_t *js, ant_value_t promise, ant_value_t reason, void *data);
 
     const char *Ant_Embed_Version(void);
 
@@ -131,6 +133,7 @@ if not pcall(ffi.typeof, "ant_embed_call_t") then
 
     bool Ant_Embed_RegisterModule(ant_t *js, const char *specifier, size_t specifier_len, const char *source, size_t len);
     void Ant_Embed_SetModuleLoader(ant_t *js, ant_embed_resolve_fn resolve, ant_embed_load_fn load, void *data);
+    void Ant_Embed_SetUncaughtHandler(ant_t *js, ant_embed_uncaught_fn handler, void *data);
 
     void Ant_Embed_ResolvePromise(ant_t *js, ant_value_t promise, ant_value_t value);
     void Ant_Embed_RejectPromise(ant_t *js, ant_value_t promise, ant_value_t value);
@@ -229,6 +232,10 @@ function Error:is_interrupt()
   return self.interrupt == true
 end
 
+function Error:is_heap_limit()
+  return self.heap_limit == true
+end
+
 local function new_error(message, kind, value)
   return setmetatable({ message = message, kind = kind, value = value }, Error)
 end
@@ -312,7 +319,12 @@ end
 
 local function throw(S, thrown)
   local problem = new_error(describe(S, thrown._raw), nil, thrown)
-  if C.Ant_Embed_IsInterrupt(thrown._raw) then problem.interrupt = true end
+  if C.Ant_Embed_IsInterrupt(thrown._raw) then
+    problem.interrupt = true
+    if C.Ant_Embed_Get(S._ptr, thrown._raw, "code", 4, S._out) and string_of(S, S._out[0]) == "ERR_HEAP_LIMIT_EXCEEDED" then
+      problem.heap_limit = true
+    end
+  end
   error(problem, 0)
 end
 
@@ -345,7 +357,7 @@ local function truth(S, ok, mark)
 end
 
 local to_raw
-local on_call, on_finalize, on_resolve, on_load
+local on_call, on_finalize, on_resolve, on_load, on_uncaught
 
 local function make_entry(S, entry)
   next_entry = next_entry + 1
@@ -620,6 +632,19 @@ local function dispatch_loader(run, data, result, first, second)
   return guarded(S, result, run, first, second)
 end
 
+local function dispatch_uncaught(data, promise, reason)
+  local S = isolates[tonumber(cast(uintptr_t, data))]
+  local handler = S and S._ptr and S._uncaught
+  if not handler then return end
+
+  drain(S)
+  local mark = S._ntemps
+  S._depth = S._depth + 1
+  pcall(handler, type_of(promise) ~= T_UNDEFINED and wrap(S, promise) or nil, wrap(S, reason))
+  unwind(S, mark)
+  S._depth = S._depth - 1
+end
+
 local function drop_entry(data)
   entries[tonumber(cast(uintptr_t, data))] = nil
 end
@@ -637,6 +662,10 @@ end)
 on_load = cast("ant_embed_load_fn", function(_, key, data, result)
   local ok, returned = pcall(dispatch_loader, run_load, data, result, key)
   return ok and returned
+end)
+
+on_uncaught = cast("ant_embed_uncaught_fn", function(_, promise, reason, data)
+  pcall(dispatch_uncaught, data, promise, reason)
 end)
 
 on_finalize = cast("ant_embed_finalize_fn", function(data)
@@ -1074,6 +1103,7 @@ function Isolate:close()
   isolates[self._id] = nil
   self._ptr = nil
   self._loader = nil
+  self._uncaught = nil
   self._argv = nil
   self._pending = {}
   self._npending = 0
@@ -1223,6 +1253,18 @@ function Isolate:set_module_loader(loader)
   end
 end
 
+function Isolate:set_uncaught_handler(handler)
+  if handler ~= nil and type(handler) ~= "function" then fail("uncaught handler must be a function") end
+  local ptr = open(self)
+  self._uncaught = handler
+
+  if handler then
+    C.Ant_Embed_SetUncaughtHandler(ptr, on_uncaught, cast(void_ptr_t, self._id))
+  else
+    C.Ant_Embed_SetUncaughtHandler(ptr, nil, nil)
+  end
+end
+
 function Isolate:wait(value)
   local ptr = open(self)
   local mark = self._ntemps
@@ -1256,6 +1298,7 @@ local function create(options)
   local interruptible = options.interruptible and true or false
   raw_options.flags = (options.bare and BARE or 0) + (interruptible and INTERRUPTIBLE or 0)
   if options.stack_limit then raw_options.stack_limit = options.stack_limit end
+  if options.heap_limit then raw_options.heap_limit = options.heap_limit end
 
   if options.args and #options.args > 0 then
     local count = #options.args

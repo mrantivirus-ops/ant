@@ -209,6 +209,28 @@ decides what every import resolves to:
 
 Each static or dynamic import calls `Resolve` once, and `Load` once per key.
 
+### Uncaught errors
+
+An error nothing in JavaScript handles does not end the process. With no
+handler it is printed to stderr and the isolate carries on.
+`SetUncaughtHandler` installs an `ant.UncaughtHandler` that receives each one
+instead, and `SetUncaughtHandler(nil)` removes it:
+
+```go
+js.SetUncaughtHandler(func(js *ant.Isolate, promise, reason ant.Value) {
+	log.Printf("uncaught: %v", reason)
+})
+```
+
+- For an unhandled promise rejection `promise` is the rejected promise and
+  `reason` its rejection value. For an exception thrown from a callback such
+  as a timer, `promise` is the zero `Value` and `reason` is what was thrown.
+- The handler runs on the isolate's goroutine, inside `RunLoop`,
+  `RunMicrotasks`, `Poll` or `Wait`, and may call back into the isolate.
+- `process.on('unhandledRejection')` and `onunhandledrejection` handlers in
+  JavaScript take precedence over it.
+- A panic in the handler is recovered and printed to stderr.
+
 ### Stopping a script
 
 An isolate created with `ant.Interruptible()` can have its running JavaScript
@@ -246,6 +268,28 @@ if errors.Is(err, ant.ErrInterrupted) {
   run, stop the watchdog.
 - `RunMicrotasks` and `RunLoop` return no error; an interrupted job is stopped
   and they return.
+
+### Limiting the heap
+
+`ant.HeapLimit(bytes)` stops an isolate whose live heap (objects, arrays,
+strings and array buffer contents) still exceeds that many bytes after a full
+collection. Zero, the default, means no limit. It does not need
+`ant.Interruptible()`.
+
+```go
+js, err := ant.NewIsolate(ant.HeapLimit(64 << 20))
+...
+_, err = js.Eval(untrusted)
+if errors.Is(err, ant.ErrHeapLimitExceeded) {
+	fmt.Println("out of memory")
+}
+```
+
+The script unwinds exactly as it does for an interrupt, so `try`/`catch` cannot
+swallow it and the isolate is usable again afterwards. The error matches
+`ant.ErrInterrupted` as well as `ant.ErrHeapLimitExceeded`, its
+`HeapLimitExceeded()` is true, and the thrown value's `code` is
+`ERR_HEAP_LIMIT_EXCEEDED`.
 
 `EvalContext` does all of that for one script and a `context.Context`:
 

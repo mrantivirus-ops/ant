@@ -69,7 +69,7 @@ collection, the event loop, and a sandboxed isolate with a host module loader.
 | Call | Result |
 | ---- | ------ |
 | `ant.version()` | engine version string |
-| `ant.new(options)` | a full isolate; `options` may carry `args` (becomes `process.argv`), `stack_limit`, `loader`, `interruptible` |
+| `ant.new(options)` | a full isolate; `options` may carry `args` (becomes `process.argv`), `stack_limit`, `heap_limit`, `loader`, `interruptible` |
 | `ant.bare(options)` | a sealed isolate: no `process`, no `node:` modules, no loader of its own |
 | `ant.null`, `ant.undefined` | sentinels for JavaScript `null` and `undefined` |
 | `ant.array(t)`, `ant.object(t)` | mark a table so it always converts to an array or an object |
@@ -81,6 +81,7 @@ collection, the event loop, and a sandboxed isolate with a host module loader.
 
 `js:eval(source)`, `js:eval_module(name, source)`, `js:import(specifier)`,
 `js:register_module(specifier, source)`, `js:set_module_loader(loader)`,
+`js:set_uncaught_handler(fn)`,
 `js:global()`, `js:value(x)`, `js:string(s)`, `js:number(n)`, `js:boolean(b)`,
 `js:null()`, `js:undefined()`, `js:object(t)`, `js:array(t)`, `js:promise()`,
 `js:error(message, kind)`, `js:func([name, [arity,]] fn)`, `js:external(x)`,
@@ -144,7 +145,7 @@ Functions, promises, symbols and bigints stay values. Cyclic data raises.
 Every failure raises a Lua error object, so wrap calls in `pcall`. The object
 has `message` (JavaScript `ToString` of what was thrown), `value` (the thrown
 value, absent for usage errors raised by the binding), `err:is_thrown()`,
-`err:is_interrupt()`, and a `__tostring`.
+`err:is_interrupt()`, `err:is_heap_limit()`, and a `__tostring`.
 
 ### Stopping a script
 
@@ -192,6 +193,26 @@ print(js:eval("1 + 1"))
   keeps going until that function returns, and `js:wait()` or `js:run_loop()`
   sitting idle in the event loop is not woken.
 
+### Limiting the heap
+
+`heap_limit = bytes` stops an isolate whose live heap (objects, arrays, strings
+and array buffer contents) is still larger than that after a full collection.
+It does not need `interruptible = true`.
+
+```lua
+local js = ant.new({ heap_limit = 64 * 1024 * 1024 })
+
+local ok, problem = pcall(js.eval, js, "const keep = []; for (;;) keep.push(new Array(1024).fill(0))")
+print(ok, problem:is_heap_limit())
+print(js:eval("1 + 1"))
+```
+
+The script unwinds like an interrupt: `try`/`catch` does not catch it and
+`finally` blocks do not run. The outermost call into the isolate raises an
+error whose `err:is_interrupt()` and `err:is_heap_limit()` are both true and
+whose `value` has the `code` `"ERR_HEAP_LIMIT_EXCEEDED"`, and the isolate is
+usable again afterwards.
+
 ### Host functions
 
 `fn(call, ...)` receives the arguments as values after a `call` table with
@@ -230,6 +251,21 @@ js:set_module_loader({
 `resolve` returns a string key, an exports object, or `nil` for "not found".
 `load` returns a source string or an exports object. A bare isolate has no
 `node:` or host modules, so the loader decides what every import resolves to.
+
+### Uncaught errors
+
+```lua
+js:set_uncaught_handler(function(promise, reason)
+  io.stderr:write("uncaught: ", reason:get("message"):string(), "\n")
+end)
+```
+
+An uncaught error does not exit the process. The handler is called while the
+event loop runs for each unhandled promise rejection, and with a `nil` promise
+for an exception thrown from a callback such as a timer. JavaScript handlers
+such as `process.on('unhandledRejection')` come first. Without a handler the
+error is printed to stderr and the isolate carries on; `nil` clears the
+handler. A Lua error raised by the handler is discarded.
 
 ### Externals
 

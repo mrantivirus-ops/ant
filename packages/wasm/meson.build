@@ -1,6 +1,12 @@
 abi_json = files('abi.json')
 abi_value = files('scripts/abi-value.mjs')
 
+configure_file(
+  output: 'version.json',
+  output_format: 'json',
+  configuration: {'version': '@0@.@1@.@2@-g@3@'.format(version_major, version_minor, version_patch, git_hash)},
+)
+
 initial_memory = run_command(node, abi_value, abi_json, 'INITIAL_MEMORY', check: true).stdout().strip()
 maximum_memory = run_command(node, abi_value, abi_json, 'MAX_MEMORY_LIMIT', check: true).stdout().strip()
 
@@ -30,7 +36,7 @@ wasm_args = [
   '-Wno-shorten-64-to-32',
 ]
 
-executable('ant', wasm_sources, io_macros_h, silver_macros_h, unicode_data_h, unicode_id_h,
+executable('ant', wasm_sources, io_macros_h, silver_macros_h, unicode_data_h, unicode_regexp_h,
   include_directories: [include, include_directories('.cache/generated', 'src/include')],
   c_args: wasm_args,
   cpp_args: wasm_args,
